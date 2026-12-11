@@ -22,3 +22,9 @@ release-restore.log
 /muyu-mainline-ref/
 /wimlib/
 /wimlib.zip
+/drivers/
+/pe-work/
+/tools/iasl/
+/tools/acpica-shim/
+/Resources/PE/Drivers/**
+!/Resources/PE/Drivers/README.md

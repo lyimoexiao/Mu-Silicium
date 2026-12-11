@@ -1,0 +1,171 @@
+#!/usr/bin/env python3
+"""Inject the muyu PE overlay into a WinPE boot.wim.
+
+The overlay adds:
+  * Windows/System32/muyu-pe-init.cmd
+  * a call to that script from Windows/System32/PECMD.INI
+  * X:\\Drivers with the Qualcomm WOA driver packages
+
+The input WIM is never modified in place unless --in-place is given.
+"""
+
+from __future__ import annotations
+
+import argparse
+import shutil
+import stat
+import subprocess
+import sys
+from pathlib import Path
+
+
+REPO = Path(__file__).resolve().parents[1]
+WIMLIB = REPO / "wimlib" / "wimlib-imagex.exe"
+PECMD_PATH = "Windows/System32/PECMD.INI"
+INIT_NAME = "muyu-pe-init.cmd"
+INIT_MARKER = "muyu-pe-init.cmd"
+
+
+def run(args: list[str], **kwargs) -> subprocess.CompletedProcess:
+    print("+", " ".join(str(a) for a in args))
+    return subprocess.run(args, check=True, **kwargs)
+
+
+def patch_pecmd(text: str) -> str:
+    if INIT_MARKER in text:
+        return text
+
+    lines = text.splitlines(keepends=True)
+    for index, line in enumerate(lines):
+        if line.strip().lower() == "shel %systemroot%\\explorer.exe":
+            insert = (
+                "\r\n"
+                "// muyu: install bundled drivers and open the management consoles\r\n"
+                "EXEC -hide %^SystemRoot%\\System32\\muyu-pe-init.cmd\r\n"
+            )
+            lines.insert(index + 1, insert)
+            return "".join(lines)
+
+    raise RuntimeError("could not find the Explorer SHEL line in PECMD.INI")
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--wim", required=True, type=Path, help="source boot.wim")
+    parser.add_argument(
+        "--out",
+        type=Path,
+        default=REPO / "pe-work" / "boot.wim",
+        help="patched WIM to create",
+    )
+    parser.add_argument(
+        "--in-place",
+        action="store_true",
+        help="patch --wim directly instead of copying it to --out",
+    )
+    parser.add_argument(
+        "--drivers",
+        type=Path,
+        default=REPO / "Resources" / "PE" / "Drivers",
+        help="driver package tree",
+    )
+    parser.add_argument(
+        "--init",
+        type=Path,
+        default=REPO / "Resources" / "PE" / INIT_NAME,
+        help="PE init script",
+    )
+    parser.add_argument("--work", type=Path, default=REPO / "pe-work")
+    args = parser.parse_args()
+
+    if not WIMLIB.is_file():
+        raise SystemExit(f"wimlib-imagex not found at {WIMLIB}")
+    if not args.wim.is_file():
+        raise SystemExit(f"WIM not found: {args.wim}")
+
+    out = args.wim if args.in_place else args.out
+    out.parent.mkdir(parents=True, exist_ok=True)
+    if out.resolve() != args.wim.resolve():
+        if out.exists():
+            out.chmod(stat.S_IREAD | stat.S_IWRITE)
+        shutil.copy2(args.wim, out)
+        out.chmod(stat.S_IREAD | stat.S_IWRITE)
+        print(f"copied {args.wim} -> {out}")
+
+    stage = args.work / "stage"
+    extract = args.work / "extract"
+    if stage.exists():
+        shutil.rmtree(stage)
+    if extract.exists():
+        shutil.rmtree(extract)
+    stage.mkdir(parents=True)
+    extract.mkdir(parents=True)
+
+    run(
+        [
+            str(WIMLIB),
+            "extract",
+            str(out),
+            "1",
+            PECMD_PATH,
+            f"--dest-dir={extract}",
+            "--no-acls",
+        ]
+    )
+
+    pecmd = extract / "PECMD.INI"
+    text = pecmd.read_text(encoding="utf-16")
+    patched = patch_pecmd(text)
+    target_pecmd = stage / "Windows" / "System32" / "PECMD.INI"
+    target_pecmd.parent.mkdir(parents=True)
+    target_pecmd.write_text(patched, encoding="utf-16", newline="")
+
+    shutil.copy2(args.init, stage / "Windows" / "System32" / INIT_NAME)
+    have_drivers = args.drivers.is_dir() and any(args.drivers.iterdir())
+    if have_drivers:
+        shutil.copytree(args.drivers, stage / "Drivers")
+    else:
+        print(f"warning: no driver packages in {args.drivers}; skipping X:\\Drivers")
+
+    commands = args.work / "wimlib-commands.txt"
+    add_commands = [
+        f'add "{target_pecmd}" "\\{PECMD_PATH}"',
+        f'add "{stage / "Windows" / "System32" / INIT_NAME}" '
+        f'"\\Windows\\System32\\{INIT_NAME}"',
+    ]
+    if have_drivers:
+        add_commands.append(f'add "{stage / "Drivers"}" "\\Drivers"')
+    commands.write_text("\r\n".join(add_commands) + "\r\n", encoding="utf-8")
+
+    with commands.open("rb") as command_file:
+        run(
+            [str(WIMLIB), "update", str(out), "1", "--check"],
+            stdin=command_file,
+        )
+
+    listing = subprocess.run(
+        [
+            str(WIMLIB),
+            "dir",
+            str(out),
+            "1",
+            "--path=Windows/System32",
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout
+    if INIT_NAME not in listing:
+        raise SystemExit("verification failed: init script is missing from the WIM")
+
+    print(f"patched WIM: {out}")
+    print("verify with:")
+    print(
+        f'  {WIMLIB} dir "{out}" 1 '
+        "--path=Drivers/qcspi8280"
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
