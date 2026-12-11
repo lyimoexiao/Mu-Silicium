@@ -9,24 +9,22 @@ for %%D in (C D E F G H I J K L M N O P Q R S T U V W Y Z) do (
 
 echo ===== muyu PE init %DATE% %TIME% =====>>"%LOG%"
 
-echo [1] add and load driver packages>>"%LOG%"
+echo [1] load driver packages>>"%LOG%"
 if exist "X:\Drivers" (
   for /r "X:\Drivers" %%I in (*.inf) do (
     echo --- %%~nxI --->>"%LOG%"
-    pnputil /add-driver "%%I" /install >>"%LOG%" 2>&1
-  )
-  for /r "X:\Drivers" %%I in (*.inf) do (
     drvload "%%I" >>"%LOG%" 2>&1
   )
 ) else (
   echo X:\Drivers not found>>"%LOG%"
 )
 
-echo [2] connected devices>>"%LOG%"
-pnputil /enum-devices /connected >>"%LOG%" 2>&1
+echo [2] PnP devices>>"%LOG%"
+net start winmgmt >>"%LOG%" 2>&1
+"%SystemRoot%\System32\wbem\WMIC.exe" path Win32_PnPEntity get DeviceID,Name,Status,ConfigManagerErrorCode /format:list >>"%LOG%" 2>&1
 
-echo [3] installed driver packages>>"%LOG%"
-pnputil /enum-drivers >>"%LOG%" 2>&1
+echo [3] kernel drivers>>"%LOG%"
+"%SystemRoot%\System32\wbem\WMIC.exe" sysdriver get Name,DisplayName,State,StartMode /format:list >>"%LOG%" 2>&1
 
 echo [4] disks>>"%LOG%"
 echo list disk | diskpart >>"%LOG%" 2>&1
