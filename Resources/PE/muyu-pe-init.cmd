@@ -9,14 +9,14 @@ for %%D in (C D E F G H I J K L M N O P Q R S T U V W Y Z) do (
 
 echo ===== muyu PE init %DATE% %TIME% =====>>"%LOG%"
 
-echo [1] load driver packages>>"%LOG%"
-if exist "X:\Drivers" (
-  for /r "X:\Drivers" %%I in (*.inf) do (
-    echo --- %%~nxI --->>"%LOG%"
-    drvload "%%I" >>"%LOG%" 2>&1
+echo [1] load bus driver packages>>"%LOG%"
+for %%N in (qcspi8280 qcuart8280) do (
+  if exist "X:\Drivers\%%N" (
+    for %%I in ("X:\Drivers\%%N\*.inf") do (
+      echo --- %%~nxI --->>"%LOG%"
+      drvload "%%~fI" >>"%LOG%" 2>&1
+    )
   )
-) else (
-  echo X:\Drivers not found>>"%LOG%"
 )
 
 echo [2] PnP devices>>"%LOG%"
