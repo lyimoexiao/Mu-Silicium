@@ -36,12 +36,15 @@
   MsBootOptionsLib
   BootGraphicsLib
   DevicePathLib
+  MuBootLogLib
   PrintLib
 
 [Pcd]
   gEfiMdePkgTokenSpaceGuid.PcdPlatformBootTimeOut
+  gSiliciumPkgTokenSpaceGuid.PcdForceBootManager
 
 [Guids]
+  gSiliciumPkgTokenSpaceGuid
   gEfiEndOfDxeEventGroupGuid
   gUsbControllerInitGuid
 

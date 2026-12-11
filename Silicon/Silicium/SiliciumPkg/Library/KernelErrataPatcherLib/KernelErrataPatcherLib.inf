@@ -20,21 +20,32 @@
   Winload.c
 
 [Packages]
+  ArmPkg/ArmPkg.dec
   MdePkg/MdePkg.dec
   SiliciumPkg/SiliciumPkg.dec
 
 [LibraryClasses]
   DebugLib
+  MuBootLogLib
+  PcdLib
+  UefiLib
   UefiBootServicesTableLib
+  UefiRuntimeServicesTableLib
   CacheMaintenanceLib
   ErrataPatchesLib
   PerformanceLib
+  PrintLib
   BaseMemoryLib
   BaseLib
 
+[Pcd]
+  gArmTokenSpaceGuid.PcdSystemMemoryBase
+
 [Protocols]
   gEfiMemoryAttributeProtocolGuid
+  gEfiLoadedImageProtocolGuid
 
 [Guids]
+  gSiliciumPkgTokenSpaceGuid
   gEfiEventExitBootServicesGuid
   gEfiEventReadyToBootGuid

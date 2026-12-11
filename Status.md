@@ -1340,6 +1340,10 @@
 
 **Contributors:** [Sinetek (mail)](mailto:philmb3487@proton.me), [Sinetek (gitlab)](https://gitlab.com/philmb3487/)
 
+> [!NOTE]
+> The Windows boot ACPI path is an experimental port shared with `peridot` and still requires on-device validation.
+> USB PE testing requires ARM64 media formatted as FAT32 with `\EFI\BOOT\BOOTAA64.EFI`.
+
 ### UEFI Status
 
 | Feature            | Description  | State |
@@ -1351,7 +1355,7 @@
 | USB Device Mode    |              | ✅    |
 | USB Power Delivery |              | ❌    |
 | Mass Storage       |              | ✅    |
-| Windows Boot       |              | ❌    |
+| Windows Boot       | Experimental, unverified | ❔    |
 | Linux Boot         |              | ❌    |
 
 ## Xiaomi Poco F6

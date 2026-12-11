@@ -192,6 +192,7 @@ def compile_boot_shim (boot_shim_config: dict, fd_config: dict) -> bool:
     cmd = [
         "make",
         f"REQUIRES_KERNEL_HEADER={int (requires_kernel_header)}",
+        f"EARLY_DIAG_FB={int (boot_shim_config.get ('early_diag_fb', False))}",
         f"FD_BASE={fd_base}",
         f"FD_SIZE={fd_size}"
     ]

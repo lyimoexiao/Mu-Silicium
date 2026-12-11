@@ -88,6 +88,8 @@
   INF Binaries/muyu/QcomPkg/Drivers/LimitsDxe/LimitsDxe.inf
   INF Binaries/muyu/QcomPkg/Drivers/DDRInfoDxe/DDRInfoDxe.inf
   INF Binaries/muyu/QcomPkg/Drivers/UsbfnDwc3Dxe/UsbfnDwc3Dxe.inf
+  INF Binaries/muyu/QcomPkg/Drivers/XhciPciEmulationDxe/XhciPciEmulationDxe.inf
+  INF Binaries/muyu/QcomPkg/Drivers/XhciDxe/XhciDxe.inf
 
   INF MdeModulePkg/Bus/Usb/UsbBusDxe/UsbBusDxe.inf
   INF MdeModulePkg/Bus/Usb/UsbKbDxe/UsbKbDxe.inf

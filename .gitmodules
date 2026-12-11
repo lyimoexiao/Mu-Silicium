@@ -1,6 +1,7 @@
 [submodule "Binaries"]
 	path = Binaries
-	url = https://github.com/Project-Silicium/Device-Binaries.git
+	url = https://github.com/lyimoexiao/Device-Binaries.git
+	branch = muyu-windows
 [submodule "Common/Mu"]
 	path = Common/Mu
 	url = https://github.com/microsoft/mu_plus.git
@@ -15,7 +16,8 @@
 	branch = release/202608
 [submodule "Silicium-ACPI"]
 	path = Silicium-ACPI
-	url = https://github.com/Project-Silicium/Silicium-ACPI.git
+	url = https://github.com/lyimoexiao/Silicium-ACPI.git
+	branch = muyu-windows
 [submodule "Silicon/Silicium/OpensslPkg/Library/OpensslLib/openssl"]
 	path = Silicon/Silicium/OpensslPkg/Library/OpensslLib/openssl
 	url = https://github.com/openssl/openssl.git

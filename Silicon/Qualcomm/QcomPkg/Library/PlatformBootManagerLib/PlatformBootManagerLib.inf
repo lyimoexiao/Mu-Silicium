@@ -17,8 +17,12 @@
 
 [LibraryClasses]
   DebugLib
+  PcdLib
   UefiBootServicesTableLib
   RfsProtectionLib
+
+[Pcd]
+  gQcomPkgTokenSpaceGuid.PcdSkipSdCardInit
 
 [Guids]
   gSdCardInitGuid

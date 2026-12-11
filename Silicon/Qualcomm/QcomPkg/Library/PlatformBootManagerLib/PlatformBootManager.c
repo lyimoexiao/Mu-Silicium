@@ -1,4 +1,6 @@
 #include <Library/DebugLib.h>
+#include <Library/PcdLib.h>
+#include <Library/UefiLib.h>
 #include <Library/UefiBootServicesTableLib.h>
 #include <Library/DeviceBootManagerLib.h>
 #include <Library/RfsProtectionLib.h>
@@ -29,16 +31,27 @@ DeviceBootManagerAfterConsole ()
   EFI_STATUS Status;
   EFI_EVENT  InitEvent;
 
+  Print (L"[Mu] DeviceAfterConsole entry\n");
+
+  if (FixedPcdGetBool (PcdSkipSdCardInit)) {
+    Print (L"[Mu] SD init skipped by PCD\n");
+    return NULL;
+  }
+
   // Create SD Card Init Event
   Status = gBS->CreateEventEx (EVT_NOTIFY_SIGNAL, TPL_CALLBACK, DummyNotify, NULL, &gSdCardInitGuid, &InitEvent);
+  Print (L"[Mu] Create SD event: %r\n", Status);
   if (EFI_ERROR (Status)) {
     DEBUG ((EFI_D_ERROR, "%a: Failed to Create SD Card Init Event! Status = %r\n", __FUNCTION__, Status));
     return NULL;
   }
 
   // Init SD Card
+  Print (L"[Mu] Signal SD event\n");
   gBS->SignalEvent (InitEvent);
+  Print (L"[Mu] Close SD event\n");
   gBS->CloseEvent  (InitEvent);
+  Print (L"[Mu] DeviceAfterConsole done\n");
 
   return NULL;
 }

@@ -200,6 +200,7 @@
   # UEFI Libraries
   #
   UefiLib|MdePkg/Library/UefiLib/UefiLib.inf
+  MuBootLogLib|SiliciumPkg/Library/MuBootLogLib/MuBootLogLib.inf
   UefiRuntimeServicesTableLib|MdePkg/Library/UefiRuntimeServicesTableLib/UefiRuntimeServicesTableLib.inf
   DevicePathLib|MdePkg/Library/UefiDevicePathLib/UefiDevicePathLib.inf
   UefiBootServicesTableLib|MdePkg/Library/UefiBootServicesTableLib/UefiBootServicesTableLib.inf

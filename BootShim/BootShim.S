@@ -17,6 +17,17 @@ _StackSize:
 #endif
 
 _Start:
+#if EARLY_DIAG_FB == 1
+  movz  x7, #0xE394, lsl #16
+  movn  x8, #0
+  movz  x9, #0x0200, lsl #16
+
+_FillDiagFrameBuffer:
+  str   w8, [x7], #4
+  subs  x9, x9, #1
+  b.ne  _FillDiagFrameBuffer
+#endif
+
   mov   x4, x1
   ldr   x5, =FD_BASE
   cmp   x4, x5

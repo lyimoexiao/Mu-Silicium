@@ -67,6 +67,8 @@
   # Platform PEI
   #
   gQcomPkgTokenSpaceGuid.PcdPlatformType|"LA"
+  gQcomPkgTokenSpaceGuid.PcdSkipSdCardInit|TRUE
+  gSiliciumPkgTokenSpaceGuid.PcdForceBootManager|TRUE
 
 [LibraryClasses]
   #
@@ -83,4 +85,4 @@
   #
   # ACPI Tables
   #
-  #muyu/AcpiTables.inf
+  muyu/AcpiTables.inf

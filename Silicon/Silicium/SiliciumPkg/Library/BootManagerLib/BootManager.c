@@ -7,6 +7,7 @@
 
 #include <Library/PcdLib.h>
 #include <Library/DebugLib.h>
+#include <Library/DevicePathLib.h>
 #include <Library/AcpiTableUpdateLib.h>
 #include <Library/DeviceBootManagerLib.h>
 #include <Library/PlatformBootManagerLib.h>
@@ -17,7 +18,10 @@
 #include <Library/MsBootOptionsLib.h>
 #include <Library/BootGraphicsLib.h>
 #include <Library/BootGraphics.h>
+#include <Library/MuBootLog.h>
 #include <Library/PrintLib.h>
+
+#include <Protocol/SimpleFileSystem.h>
 
 #include <Configuration/BootDevices.h>
 
@@ -33,6 +37,193 @@ STATIC UINTN YPos = 0;
 // BDS Combo Message
 //
 STATIC CONST CHAR8 *ComboMessage = "[Volume Up] Boot Manager";
+
+STATIC
+VOID
+SetBootStage (
+  IN CONST CHAR16 *Stage
+  )
+{
+  gRT->SetVariable (
+         L"MuBootStage",
+         &gSiliciumPkgTokenSpaceGuid,
+         EFI_VARIABLE_NON_VOLATILE |
+         EFI_VARIABLE_BOOTSERVICE_ACCESS |
+         EFI_VARIABLE_RUNTIME_ACCESS,
+         StrSize (Stage),
+         (VOID *)Stage
+         );
+
+  if (EFI_ERROR (MuBootLogWrite (Stage))) {
+    Print (L"[Mu] Boot log unavailable\n");
+  }
+}
+
+STATIC
+VOID
+PrintLastBootStage (
+  VOID
+  )
+{
+  CHAR16     Stage[128];
+  UINTN      StageSize;
+  EFI_STATUS Status;
+
+  StageSize = sizeof (Stage);
+  Status    = gRT->GetVariable (
+                     L"MuBootStage",
+                     &gSiliciumPkgTokenSpaceGuid,
+                     NULL,
+                     &StageSize,
+                     Stage
+                     );
+  if (!EFI_ERROR (Status)) {
+    Print (L"[Mu] Last boot stage: %s\n", Stage);
+    MuBootLogWrite (Stage);
+  }
+}
+
+STATIC
+BOOLEAN
+IsUsbDevicePath (
+  IN EFI_DEVICE_PATH_PROTOCOL *DevicePath
+  )
+{
+  while (!IsDevicePathEnd (DevicePath)) {
+    if ((DevicePathType (DevicePath) == MESSAGING_DEVICE_PATH) &&
+        ((DevicePathSubType (DevicePath) == MSG_USB_DP) ||
+         (DevicePathSubType (DevicePath) == MSG_USB_CLASS_DP) ||
+         (DevicePathSubType (DevicePath) == MSG_USB_WWID_DP))) {
+      return TRUE;
+    }
+
+    DevicePath = NextDevicePathNode (DevicePath);
+  }
+
+  return FALSE;
+}
+
+STATIC
+EFI_STATUS
+RegisterUsbBootOptions (
+  VOID
+  )
+{
+  EFI_STATUS                    Status;
+  EFI_STATUS                    Result;
+  EFI_HANDLE                    *Handles;
+  UINTN                         HandleCount;
+  EFI_BOOT_MANAGER_LOAD_OPTION  LoadOption;
+
+  Print (L"[Mu] RegisterUsbBootOptions\n");
+
+  Result = EFI_NOT_FOUND;
+  EfiBootManagerConnectAll ();
+  Print (L"[Mu] ConnectAll done\n");
+
+  Status = gBS->LocateHandleBuffer (ByProtocol, &gEfiSimpleFileSystemProtocolGuid, NULL, &HandleCount, &Handles);
+  if (EFI_ERROR (Status)) {
+    Print (L"[Mu] No SimpleFileSystem: %r\n", Status);
+    return Status;
+  }
+
+  Print (L"[Mu] SimpleFileSystem handles: %u\n", HandleCount);
+
+  for (UINTN Index = 0; Index < HandleCount; Index++) {
+    if (!IsUsbDevicePath (DevicePathFromHandle (Handles[Index]))) {
+      continue;
+    }
+
+    Status = EfiBootManagerInitializeLoadOption (
+               &LoadOption,
+               LoadOptionNumberUnassigned,
+               LoadOptionTypeBoot,
+               LOAD_OPTION_ACTIVE,
+               L"USB Storage",
+               DevicePathFromHandle (Handles[Index]),
+               NULL,
+               0
+               );
+    if (EFI_ERROR (Status)) {
+      continue;
+    }
+
+    Status = EfiBootManagerAddLoadOptionVariable (&LoadOption, (UINTN)-1);
+    if (!EFI_ERROR (Status)) {
+      Result = EFI_SUCCESS;
+    }
+
+    EfiBootManagerFreeLoadOption (&LoadOption);
+  }
+
+  FreePool (Handles);
+  Print (L"[Mu] RegisterUsbBootOptions done: %r\n", Result);
+  return Result;
+}
+
+STATIC
+EFI_STATUS
+BootFromUsbStorage (
+  VOID
+  )
+{
+  EFI_STATUS                    Status;
+  EFI_HANDLE                    *Handles;
+  UINTN                         HandleCount;
+  EFI_BOOT_MANAGER_LOAD_OPTION  LoadOption;
+
+  Print (L"[Mu] BootFromUsbStorage\n");
+
+  for (UINTN Attempt = 0; Attempt < 2; Attempt++) {
+    EfiBootManagerConnectAll ();
+    Print (L"[Mu] USB ConnectAll done: %u\n", Attempt);
+
+    Status = gBS->LocateHandleBuffer (ByProtocol, &gEfiSimpleFileSystemProtocolGuid, NULL, &HandleCount, &Handles);
+    if (EFI_ERROR (Status)) {
+      Print (L"[Mu] USB no SimpleFileSystem: %r\n", Status);
+      return Status;
+    }
+
+    Print (L"[Mu] USB SimpleFileSystem handles: %u\n", HandleCount);
+
+    for (UINTN Index = 0; Index < HandleCount; Index++) {
+      if (!IsUsbDevicePath (DevicePathFromHandle (Handles[Index]))) {
+        continue;
+      }
+
+      Status = EfiBootManagerInitializeLoadOption (
+                 &LoadOption,
+                 LoadOptionNumberUnassigned,
+                 LoadOptionTypeBoot,
+                 LOAD_OPTION_ACTIVE,
+                 L"USB Storage",
+                 DevicePathFromHandle (Handles[Index]),
+                 NULL,
+                 0
+                 );
+      if (EFI_ERROR (Status)) {
+        continue;
+      }
+
+      EfiBootManagerBoot (&LoadOption);
+      Status = LoadOption.Status;
+      EfiBootManagerFreeLoadOption (&LoadOption);
+      if (!EFI_ERROR (Status)) {
+        FreePool (Handles);
+        return Status;
+      }
+    }
+
+    FreePool (Handles);
+
+    if (Attempt == 0) {
+      gBS->Stall (2000000);
+    }
+  }
+
+  Print (L"[Mu] BootFromUsbStorage done\n");
+  return EFI_NOT_FOUND;
+}
 
 VOID
 EFIAPI
@@ -105,17 +296,30 @@ PlatformBootManagerAfterConsole ()
   EFI_STATUS                    Status      = EFI_SUCCESS;
   EFI_GRAPHICS_OUTPUT_PROTOCOL *GopProtocol = NULL;
 
+  Print (L"[Mu] AfterConsole entry\n");
+
   // Post Setup GOP
   PostGopSetup (&GopProtocol);
+  Print (L"[Mu] GopProtocol: %p\n", GopProtocol);
+
+  // Make sure the PE volume is connected before the boot log is written.
+  EfiBootManagerConnectAll ();
+  Print (L"[Mu] ConnectAll (boot log) done\n");
 
   // Display Boot Logo
   Status = DisplayBootGraphic (BG_SYSTEM_LOGO);
+  Print (L"[Mu] System logo: %r\n", Status);
   if (EFI_ERROR (Status)) {
     DEBUG ((EFI_D_ERROR, "%a: Failed to Display Boot Logo! Status = %r\n", __FUNCTION__, Status));
   }
 
+  // Print after the logo so the text is not erased by the logo drawing.
+  PrintLastBootStage ();
+  SetBootStage (L"BootManagerAfterConsole");
+
   // Register Key Callback
   Status = RegisterKeyCallback ((EFI_DEVICE_PATH_PROTOCOL *)&KeypadDevicePath);
+  Print (L"[Mu] RegisterKeyCallback returned: %r\n", Status);
   if (!EFI_ERROR (Status) && GopProtocol != NULL) {
     // Set Screen Resolution
     UINT32 ScreenWidth  = GopProtocol->Mode->Info->HorizontalResolution;
@@ -126,8 +330,12 @@ PlatformBootManagerAfterConsole ()
     YPos = ScreenHeight * 48 / 50;
   }
 
+  Print (L"[Mu] Before DeviceAfterConsole\n");
+
   // Execute Secondary After Console
   DeviceBootManagerAfterConsole ();
+  Print (L"[Mu] DeviceAfterConsole returned\n");
+  Print (L"[Mu] AfterConsole done\n");
 }
 
 VOID
@@ -153,24 +361,33 @@ PlatformBootManagerPriorityBoot (IN OUT UINT16 **BootNext)
   EFI_BOOT_MANAGER_LOAD_OPTION LoadOption;
   BOOLEAN                      BootManagerFlag;
 
+  Print (L"[Mu] PriorityBoot entry\n");
+
   // Unregister Key Callback
   UnregisterKeyCallback ();
 
   // Get Boot Manager Flag
   BootManagerFlag = EnterBootManager ();
+  if (FixedPcdGetBool (PcdForceBootManager)) {
+    BootManagerFlag = TRUE;
+  }
+  Print (L"[Mu] PriorityBoot flag: %u\n", BootManagerFlag);
   if (BootManagerFlag == FALSE) {
     return;
   }
 
   // Get Boot Manager Load Option
   Status = MsBootOptionsLibGetBootManagerMenu (&LoadOption, NULL);
+  Print (L"[Mu] GetBootManagerMenu: %r\n", Status);
   if (EFI_ERROR (Status)) {
     DEBUG ((EFI_D_ERROR, "%a: Failed to get Boot Manager Load Option! Status = %r", __FUNCTION__, Status));
     return;
   }
 
   // Execute Boot Manager Load Option
+  SetBootStage (L"EfiBootManagerBoot");
   EfiBootManagerBoot           (&LoadOption);
+  Print (L"[Mu] BootManager menu returned: %r\n", LoadOption.Status);
   EfiBootManagerFreeLoadOption (&LoadOption);
 }
 
@@ -205,7 +422,10 @@ VOID
 EFIAPI
 PlatformBootManagerUnableToBoot ()
 {
-  EFI_STATUS Status;
+  EFI_STATUS                    Status;
+  EFI_BOOT_MANAGER_LOAD_OPTION LoadOption;
+
+  Print (L"[Mu] UnableToBoot entry\n");
 
   // Execute Secondary Unable To Boot
   DeviceBootManagerUnableToBoot ();
@@ -217,8 +437,30 @@ PlatformBootManagerUnableToBoot ()
     Print (L"No Operating System Found! Please make sure that an OS is Installed.\n");
   }
 
-  // Wait 10s
-  gBS->Stall (10000000);
+  // Register the menu entries again and include currently attached USB media.
+  MsBootOptionsLibRegisterDefaultBootOptions ();
+  Print (L"[Mu] Default boot options registered\n");
+  RegisterUsbBootOptions ();
+
+  // Open the Boot Manager before trying removable media directly.
+  Print (L"Opening Boot Manager...\n");
+  Status = EfiBootManagerGetBootManagerMenu (&LoadOption);
+  if (!EFI_ERROR (Status)) {
+    EfiBootManagerBoot           (&LoadOption);
+    Print (L"Boot Manager returned: %r\n", LoadOption.Status);
+    EfiBootManagerFreeLoadOption (&LoadOption);
+  } else {
+    Print (L"Boot Manager unavailable: %r\n", Status);
+  }
+
+  // Boot removable media directly if the menu was closed without booting.
+  Status = BootFromUsbStorage ();
+  if (!EFI_ERROR (Status)) {
+    return;
+  }
+
+  // Wait 3s
+  gBS->Stall (3000000);
 
   // Shutdown
   gRT->ResetSystem (EfiResetShutdown, EFI_SUCCESS, 0, NULL);

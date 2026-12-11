@@ -31,7 +31,7 @@ IsWinloadMemory (
 EFI_STATUS
 SetWinloadProtection (IN BOOLEAN Enable);
 
-VOID
+BOOLEAN
 PatchWinloadTransferToKernel (
   IN UINT8 *ShellCode,
   IN UINTN  ShellCodeSize

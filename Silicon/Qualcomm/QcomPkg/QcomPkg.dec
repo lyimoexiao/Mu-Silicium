@@ -109,3 +109,4 @@
   # Storage
   #
   gQcomPkgTokenSpaceGuid.PcdStorageIsUfs3|TRUE|BOOLEAN|0x0000C200
+  gQcomPkgTokenSpaceGuid.PcdSkipSdCardInit|TRUE|BOOLEAN|0x0000C201

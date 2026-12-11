@@ -3,6 +3,7 @@
 #
 [boot_shim]
 requires_kernel_header = true
+early_diag_fb          = false
 
 #
 # UEFI FD Configs

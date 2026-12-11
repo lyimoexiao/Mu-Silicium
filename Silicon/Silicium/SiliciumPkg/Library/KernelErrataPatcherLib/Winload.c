@@ -13,6 +13,7 @@
 #include <Library/CacheMaintenanceLib.h>
 #include <Library/AssemblyUtilsLib.h>
 #include <Library/BaseLib.h>
+#include <Library/UefiLib.h>
 
 #include "Winload.h"
 
@@ -76,6 +77,36 @@ IsValidString (
   }
 
   return ValidString;
+}
+
+STATIC
+EFI_PHYSICAL_ADDRESS
+FindCodeCave (
+  IN EFI_PHYSICAL_ADDRESS Start,
+  IN EFI_PHYSICAL_ADDRESS End,
+  IN UINTN                Size
+  )
+{
+  EFI_PHYSICAL_ADDRESS RunStart;
+
+  while (Start + Size <= End) {
+    if (*(UINT32 *)(UINTN)Start != 0) {
+      Start += ARM64_INSTRUCTION_LENGTH;
+      continue;
+    }
+
+    RunStart = Start;
+    while ((Start + ARM64_INSTRUCTION_LENGTH <= End) &&
+           (*(UINT32 *)(UINTN)Start == 0)) {
+      Start += ARM64_INSTRUCTION_LENGTH;
+    }
+
+    if ((Start - RunStart) >= Size) {
+      return RunStart;
+    }
+  }
+
+  return 0;
 }
 
 BOOLEAN
@@ -168,21 +199,21 @@ IsWinloadMemory (
   return FALSE;
 }
 
-VOID
+BOOLEAN
 PatchWinloadTransferToKernel (
   IN UINT8 *ShellCode,
   IN UINTN  ShellCodeSize)
 {
   // Verify Winload Memory Range
   if (mWinloadBase == 0 || mWinloadEnd == 0) {
-    return;
+    return FALSE;
   }
 
   // Go thru each Codebase Semester
   for (UINT8 i = 0; i < ARRAY_SIZE (CodebaseSemester); i++) {
     // Set TransferToKernel Function Locations
     EFI_PHYSICAL_ADDRESS TransferToKernelAddr    = mWinloadBase + CodebaseSemester[i].TransferToKernelOffset;
-    EFI_PHYSICAL_ADDRESS NewTransferToKernelAddr = TransferToKernelAddr - ShellCodeSize;
+    EFI_PHYSICAL_ADDRESS NewTransferToKernelAddr;
 
     // Parse TransferToKernel Function
     for (EFI_PHYSICAL_ADDRESS Current = TransferToKernelAddr; Current < TransferToKernelAddr + (mWinloadEnd - TransferToKernelAddr); Current += ARM64_INSTRUCTION_LENGTH) {
@@ -199,25 +230,44 @@ PatchWinloadTransferToKernel (
       // Show Detected Codebase Semester
       DEBUG ((EFI_D_WARN, "[WINLOAD] Detected Codebase Semester = %a\n", CodebaseSemester[i].Name));
 
+      // Find an executable zero-filled code cave in .text
+      NewTransferToKernelAddr = FindCodeCave (
+                                  mWinloadBase,
+                                  mWinloadEnd,
+                                  ShellCodeSize + ARM64_INSTRUCTION_LENGTH
+                                  );
+      if (NewTransferToKernelAddr == 0) {
+        DEBUG ((EFI_D_ERROR, "[WINLOAD] Failed to Find Code Cave!\n"));
+        Print (L"[KEP] Winload patch: no code cave\n");
+        return FALSE;
+      }
+
       // Inject Shell Code
       CopyMem ((VOID *)NewTransferToKernelAddr, (CONST VOID *)ShellCode, ShellCodeSize);
+
+      // Branch back to the original TransferToKernel Entry
+      ARM64_INSTRUCTION (NewTransferToKernelAddr + ShellCodeSize) =
+        0x14000000U | ((UINT32)(((TransferToKernelAddr - (NewTransferToKernelAddr + ShellCodeSize)) / ARM64_INSTRUCTION_LENGTH) & 0x03FFFFFFU));
 
       // Patch Jump Instruction
       ARM64_INSTRUCTION (Current) = ARM64_BRANCH_LOCATION_INSTRUCTION (Current, NewTransferToKernelAddr);
 
       // Flush Cache
-      WriteBackInvalidateDataCacheRange ((VOID *)NewTransferToKernelAddr, ShellCodeSize);
-      InvalidateInstructionCacheRange   ((VOID *)NewTransferToKernelAddr, ShellCodeSize);
+      WriteBackInvalidateDataCacheRange ((VOID *)NewTransferToKernelAddr, ShellCodeSize + ARM64_INSTRUCTION_LENGTH);
+      InvalidateInstructionCacheRange   ((VOID *)NewTransferToKernelAddr, ShellCodeSize + ARM64_INSTRUCTION_LENGTH);
       WriteBackInvalidateDataCacheRange ((VOID *)Current, ARM64_INSTRUCTION_LENGTH);
       InvalidateInstructionCacheRange   ((VOID *)Current, ARM64_INSTRUCTION_LENGTH);
 
       // Show Progress
       DEBUG ((EFI_D_WARN, "[WINLOAD] Injected Shell Code at 0x%p\n",        NewTransferToKernelAddr));
       DEBUG ((EFI_D_WARN, "[WINLOAD] Patched Branch Instruction at 0x%p\n", Current));
-      return;
+      Print (L"[KEP] Winload %a: cave=0x%lx caller=0x%lx\n", CodebaseSemester[i].Name, NewTransferToKernelAddr, Current);
+      return TRUE;
     }
   }
 
   // Show Failure
   DEBUG ((EFI_D_ERROR, "[WINLOAD] Failed to Detect Codebase Semester!\n"));
+  Print (L"[KEP] Winload patch pattern not found\n");
+  return FALSE;
 }

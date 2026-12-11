@@ -1,0 +1,30 @@
+/**
+  Copyright (c) 2026 Project Silicium
+
+  SPDX-License-Identifier: BSD-2-Clause-Patent
+**/
+
+[Defines]
+  INF_VERSION                    = 0x00010005
+  BASE_NAME                      = MuBootLogLib
+  FILE_GUID                      = 47A8E3B9-8BE2-4B37-A7B4-1B4DAEA5A604
+  MODULE_TYPE                    = UEFI_DRIVER
+  VERSION_STRING                 = 1.0
+  LIBRARY_CLASS                  = MuBootLogLib|DXE_DRIVER
+
+[Sources]
+  MuBootLogLib.c
+
+[Packages]
+  MdePkg/MdePkg.dec
+  SiliciumPkg/SiliciumPkg.dec
+
+[LibraryClasses]
+  BaseLib
+  BaseMemoryLib
+  DebugLib
+  MemoryAllocationLib
+  UefiBootServicesTableLib
+
+[Protocols]
+  gEfiSimpleFileSystemProtocolGuid

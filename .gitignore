@@ -9,3 +9,16 @@ BootShim.elf
 
 Mu-*.*
 *:Zone.Identifier
+
+# Local bring-up artifacts
+debug-*.log
+*-build.log
+acpi-rebuild.log
+release-restore.log
+/diag-video/
+/video-*/
+/muyu-debug/
+/pe-extract/
+/muyu-mainline-ref/
+/wimlib/
+/wimlib.zip
