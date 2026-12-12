@@ -26,10 +26,13 @@ seconds. The launcher tracks its own MMC processes for up to one minute
 and adjusts the layout when the desktop work area changes.
 
 The full inventory goes to `muyu-pe.log` on the PE volume when it has a
-drive letter. Otherwise the script keeps the inventory on `X:` and tries to
-append PnP snapshots to a FAT32 volume containing both `muyu-boot.log` and
-`sources\boot.wim`. Without a working storage driver the on-screen strip
-is the available record. `muyu-devices.exe --report` prints one snapshot.
+drive letter. Otherwise the script keeps the inventory on `X:`. The native
+logger tries volume GUIDs and then `GLOBALROOT\Device\HarddiskVolumeN`
+paths for hidden volumes. It appends snapshots and the test load log only
+to a FAT32 volume containing both `muyu-boot.log` and `sources\boot.wim`.
+The status window title shows whether a snapshot was saved. Error 1168
+means no matching volume was accessible. `muyu-devices.exe --report`
+prints one snapshot without writing to the PE partition.
 
 The overlay restores missing `storufs.sys` and `ufxsynopsys.sys` from the
 matching ARM64 packages in the input WIM's DriverStore. It leaves existing
@@ -53,20 +56,34 @@ compatible IDs.
 The GPIO and TrEE drivers search the first 4 KiB of the DSDT for `SOSI`.
 The muyu table is shorter and has no such entry. The GPIO driver also has
 explicit `SOC_CRITICAL_DEVICE_REMOVED` failure paths. The SPI controller
-can match `qcspi8280` by hardware ID alone. Touch still needs a working
-GPIO controller for its interrupt on pin 54. The staged `qcgpio8280`
-package targets `QCOM060C` and does not match `QCOM050D`.
+can match `qcspi8280` by hardware ID alone. The staged `qcgpio8280`
+package targets `QCOM060C` and does not match `QCOM050D`. The muyu DSDT
+therefore exposes the SPI connection without a pin 54 interrupt or a
+dependency on the unbound GPIO controller. Use the polling driver with
+this DSDT.
 
 ## Touch and USB tests
 
 Build the ARM64 NT36532 package with KMDF 1.33 using `tools/build_muyu_touch.ps1`.
-Clone the `muyu` branch of `lyimoexiao/nt36532e_win` to `drivers/muyu-touch`.
+Clone the `muyu` branch of `lyimoexiao/nt36532e_win` to `drivers/muyu-touch`
+or pass the checkout with `-Source`. The script enables `MUYU_THP`.
 Pass the Tianma `novatek_nt36532_o81_fw_tm.bin` from your muyu Android `odm`
 image as `-Firmware`. Sign both the driver and the catalog, regenerating the
 catalog after signing the `.sys`. Use the test certificate and test-signing
 boot entry on the PE test media.
 
-With that test entry, run `muyu-pe-init.cmd spi` to test the SPI driver.
+To test without a keyboard, build a separate image with `--touch-test`
+and `--out pe-work\muyu-thp.wim`. This places a marker in System32.
+After launching both consoles, the test script calls `drvload` for
+`qcspi8280`, waits up to ten seconds for `qcspi` to start on `QCOM060E`
+and only then tries `nt36xxx`. It saves PnP snapshots around these steps.
+The patcher leaves the BCD and certificate stores alone. Add the public
+test certificate to the offline test image's Root and TrustedPublisher
+stores. Give the test image its own BCD entry with both `device` and
+`osdevice` pointing to its WIM. Enable test signing only for that entry.
+Keep the original WIM and default entry available for recovery.
+
+For manual loading, run `muyu-pe-init.cmd spi` to test the SPI driver.
 Run `muyu-pe-init.cmd touch` to load the SPI and touch drivers.
 The log records when each `drvload` call starts and returns.
 
@@ -79,7 +96,11 @@ The PE should already contain the ARM64 URS, UFX and xHCI drivers. Check
 device. Test USB 2.0 and SuperSpeed separately.
 
 The muyu firmware enables the vendor Type-C attach handler for both data
-roles and keeps dual-role detection active across reconnects. Rebuild the
+roles and retries failed port reads. When the power protocol reports DFP
+before console setup, the boot manager skips the default peripheral request.
+The `TypeC Menu` and `TypeC Ready` records include protocol status and the
+reported role. With `Power=Success`, role 0 means detached, 1 means UFP
+and 2 means DFP. `Defer=1` means the peripheral request was skipped. Rebuild the
 driver from its original binary with `python Binaries/muyu/make_usb_config.py`.
 The firmware writes `USB Menu` and `USB Ready` to `muyu-boot.log` before
 entering the menu and at ReadyToBoot. `HC` counts host controllers and

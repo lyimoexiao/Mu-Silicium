@@ -3,12 +3,17 @@ param(
     [Parameter(Mandatory)][string]$Wdk,
     [string]$Sdk = "${env:ProgramFiles(x86)}\Windows Kits\10",
     [string]$Firmware,
+    [string]$Source,
     [string]$OutDir
 )
 
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
-$source = Join-Path $repo 'drivers\muyu-touch'
+if (!$Source) { $Source = Join-Path $repo 'drivers\muyu-touch' }
+$source = (Resolve-Path -LiteralPath $Source).Path
+if (!(Test-Path -LiteralPath "$source\Include\nt36xxx\muyu_thp.h")) {
+    throw 'Use the muyu branch with NT36532E matrix support'
+}
 $kitVersion = '10.0.26100.0'
 $kmdfVersion = '1.33'
 $firmwareName = 'novatek_nt36532_o81_fw_tm.bin'
@@ -36,7 +41,7 @@ $objects = foreach ($file in Get-ChildItem -LiteralPath "$source\src" -Filter '*
     $object = Join-Path $objDir "$($file.BaseName).obj"
     & "$LlvmBin\clang-cl.exe" --target=aarch64-pc-windows-msvc /nologo /c /kernel `
         /O2 /GS /W0 /std:c11 /DDRIVER /D_KERNEL_MODE /D_NTDDK_ /D_WIN32_WINNT=0xA00 `
-        /D_WINNT_ /D_SAMPLE_DESCRIPTOR_ /D_ARM64_ -Wno-invalid-token-paste `
+        /D_WINNT_ /D_SAMPLE_DESCRIPTOR_ /D_ARM64_ /DMUYU_THP -Wno-invalid-token-paste `
         "/I$source\src" "/I$source\Include" "/I$traceDir" "/I$headers\km" "/I$headers\km\crt" `
         "/I$Sdk\Include\$kitVersion\shared" "/I$Wdk\Include\wdf\kmdf\$kmdfVersion" `
         "/Fo$object" $file.FullName | Out-Host

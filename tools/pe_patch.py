@@ -113,12 +113,22 @@ def main() -> int:
     )
     parser.add_argument("--work", type=Path, default=REPO / "pe-work")
     parser.add_argument("--monitor", type=Path, default=REPO / "pe-work" / MONITOR)
+    parser.add_argument("--touch-test", action="store_true",
+                        help="load qcspi and poll the NT36532E in a separate test PE")
     args = parser.parse_args()
 
     if not WIMLIB.is_file():
         raise SystemExit(f"wimlib-imagex not found at {WIMLIB}")
     if not args.wim.is_file():
         raise SystemExit(f"WIM not found: {args.wim}")
+    if args.touch_test:
+        if args.in_place or args.out.resolve() == args.wim.resolve():
+            raise SystemExit("The touch test requires a separate output WIM")
+        for package in ("qcspi8280", "nt36xxx"):
+            for extension in ("sys", "cat", "inf"):
+                path = args.drivers / package / f"{package}.{extension}"
+                if not path.is_file():
+                    raise SystemExit(f"Test package is missing {path}")
     if not args.monitor.is_file():
         raise SystemExit("Build the ARM64 monitor with tools/build_muyu_devices.ps1 first")
     with args.monitor.open("rb") as monitor:
@@ -168,6 +178,10 @@ def main() -> int:
     (system / INIT_NAME).write_text(args.init.read_text(encoding="ascii"), encoding="ascii", newline="\r\n")
     shutil.copy2(args.monitor, system / MONITOR)
     additions = [target_pecmd, system / INIT_NAME, system / MONITOR, *restore_drivers(out, stage)]
+    marker = system / "muyu-touch-test"
+    if args.touch_test:
+        marker.write_bytes(b"NT36532E THP\r\n")
+        additions.append(marker)
     have_drivers = args.drivers.is_dir() and any(args.drivers.iterdir())
     if have_drivers:
         shutil.copytree(args.drivers, stage / "Drivers")
@@ -178,6 +192,8 @@ def main() -> int:
     add_commands = [
         f'add "{path}" "\\{path.relative_to(stage)}"' for path in additions
     ]
+    if not args.touch_test and "windows/system32/muyu-touch-test" in system_files(out):
+        add_commands.append(r'delete "\Windows\System32\muyu-touch-test"')
     if have_drivers:
         add_commands.append(f'add "{stage / "Drivers"}" "\\Drivers"')
     commands.write_text("\n".join(add_commands) + "\n", encoding="utf-8")

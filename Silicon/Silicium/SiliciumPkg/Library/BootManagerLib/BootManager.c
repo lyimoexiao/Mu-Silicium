@@ -41,6 +41,43 @@ STATIC UINTN YPos = 0;
 //
 STATIC CONST CHAR8 *ComboMessage = "[Volume Up] Boot Manager";
 
+typedef struct {
+  UINT32 Status[2];
+  UINT32 Role;
+  UINT32 Reserved[13];
+} MU_USB_PORT_STATUS;
+
+typedef struct {
+  UINT64     Revision;
+  VOID       *Reserved[5];
+  EFI_STATUS (EFIAPI *GetTypeCPortStatus)(UINT8 Port, MU_USB_PORT_STATUS *PortStatus);
+} MU_USB_POWER_PROTOCOL;
+
+STATIC EFI_GUID mUsbPowerGuid  = { 0xe07df17e, 0xe79e, 0x4150, { 0x93, 0x78, 0x50, 0x62, 0x3a, 0x14, 0x99, 0x4a } };
+STATIC EFI_GUID mUsbConfigGuid = { 0xe722b03f, 0xb250, 0x42ce, { 0x8e, 0xbd, 0x5b, 0xd5, 0x18, 0x12, 0xd0, 0x37 } };
+STATIC BOOLEAN  mDeferredPeripheralInit;
+
+STATIC
+EFI_STATUS
+ReadUsbPartner (
+  OUT MU_USB_PORT_STATUS *PortStatus
+  )
+{
+  MU_USB_POWER_PROTOCOL *Power;
+  EFI_STATUS            Status;
+
+  Status = gBS->LocateProtocol (&mUsbPowerGuid, NULL, (VOID **)&Power);
+  if (EFI_ERROR (Status)) {
+    return Status;
+  }
+
+  if ((Power == NULL) || (Power->Revision != 0x10003) || (Power->GetTypeCPortStatus == NULL)) {
+    return EFI_UNSUPPORTED;
+  }
+
+  return Power->GetTypeCPortStatus (0, PortStatus);
+}
+
 STATIC
 VOID
 SetBootStage (
@@ -105,6 +142,21 @@ LogUsbDevices (
   UINTN                        Storage;
   UINTN                        Index;
   CHAR16                       Message[128];
+
+  if (FixedPcdGetBool (PcdUseUsbTypeCPartner)) {
+    MU_USB_PORT_STATUS Port = { 0 };
+    VOID               *Config;
+    EFI_STATUS         ConfigStatus;
+
+    ConfigStatus = gBS->LocateProtocol (&mUsbConfigGuid, NULL, &Config);
+    Status       = ReadUsbPartner (&Port);
+    UnicodeSPrint (
+      Message, sizeof (Message), L"TypeC %s Config=%r Power=%r Role=%u Raw=%x,%x Defer=%u",
+      (Event == NULL) ? L"Menu" : L"Ready", ConfigStatus, Status, Port.Role,
+      Port.Status[0], Port.Status[1], mDeferredPeripheralInit
+      );
+    MuBootLogWrite (Message);
+  }
 
   Status = gBS->LocateHandleBuffer (ByProtocol, &gEfiUsb2HcProtocolGuid, NULL, &Controllers, &Handles);
   if (EFI_ERROR (Status)) {
@@ -306,8 +358,15 @@ PlatformBootManagerBeforeConsole ()
   // Execute Secondary Before Console
   DeviceBootManagerBeforeConsole (NULL, NULL);
 
-  // Initialise USB controller
-  EfiEventGroupSignal (&gUsbControllerInitGuid);
+  if (FixedPcdGetBool (PcdUseUsbTypeCPartner)) {
+    MU_USB_PORT_STATUS Port = { 0 };
+
+    mDeferredPeripheralInit = !EFI_ERROR (ReadUsbPartner (&Port)) && (Port.Role == 2);
+  }
+
+  if (!mDeferredPeripheralInit) {
+    EfiEventGroupSignal (&gUsbControllerInitGuid);
+  }
 }
 
 VOID

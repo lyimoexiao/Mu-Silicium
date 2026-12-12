@@ -70,6 +70,7 @@
   gQcomPkgTokenSpaceGuid.PcdSkipSdCardInit|TRUE
   gSiliciumPkgTokenSpaceGuid.PcdForceBootManager|TRUE
   gSiliciumPkgTokenSpaceGuid.PcdLogUsbDevices|TRUE
+  gSiliciumPkgTokenSpaceGuid.PcdUseUsbTypeCPartner|TRUE
 
 [LibraryClasses]
   #

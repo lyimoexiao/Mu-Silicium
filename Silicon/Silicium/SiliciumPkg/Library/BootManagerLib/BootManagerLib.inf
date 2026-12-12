@@ -44,6 +44,7 @@
   gEfiMdePkgTokenSpaceGuid.PcdPlatformBootTimeOut
   gSiliciumPkgTokenSpaceGuid.PcdForceBootManager
   gSiliciumPkgTokenSpaceGuid.PcdLogUsbDevices
+  gSiliciumPkgTokenSpaceGuid.PcdUseUsbTypeCPartner
 
 [Guids]
   gSiliciumPkgTokenSpaceGuid

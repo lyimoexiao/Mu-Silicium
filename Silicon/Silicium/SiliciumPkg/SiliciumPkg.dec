@@ -50,6 +50,7 @@
   #
   gSiliciumPkgTokenSpaceGuid.PcdForceBootManager|FALSE|BOOLEAN|0x0000A600
   gSiliciumPkgTokenSpaceGuid.PcdLogUsbDevices|FALSE|BOOLEAN|0x0000A601
+  gSiliciumPkgTokenSpaceGuid.PcdUseUsbTypeCPartner|FALSE|BOOLEAN|0x0000A602
 
   #
   # SMBIOS

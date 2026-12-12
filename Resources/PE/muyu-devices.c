@@ -45,36 +45,72 @@ static HFONT font;
 static RECT work_area;
 static int band_height;
 
+static BOOL append_snapshot(const wchar_t *volume, DWORD *error)
+{
+    wchar_t path[MAX_PATH], filesystem[32];
+    swprintf(path, _countof(path), L"%lsmuyu-boot.log", volume);
+    HANDLE marker = CreateFileW(path, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE,
+        NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (marker == INVALID_HANDLE_VALUE)
+        return FALSE;
+    BOOL fat = GetVolumeInformationByHandleW(marker, NULL, 0, NULL, NULL, NULL,
+        filesystem, _countof(filesystem)) && !_wcsicmp(filesystem, L"FAT32");
+    CloseHandle(marker);
+    if (!fat)
+        return FALSE;
+    swprintf(path, _countof(path), L"%lssources\\boot.wim", volume);
+    if (GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES)
+        return FALSE;
+    swprintf(path, _countof(path), L"%lsmuyu-pe.log", volume);
+    HANDLE log = CreateFileW(path, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
+        OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_WRITE_THROUGH, NULL);
+    if (log == INVALID_HANDLE_VALUE) {
+        *error = GetLastError();
+        return FALSE;
+    }
+    char text[8192];
+    int bytes = WideCharToMultiByte(CP_UTF8, 0, report, -1, text, sizeof(text), NULL, NULL);
+    DWORD written;
+    BOOL saved = bytes > 1 && WriteFile(log, text, bytes - 1, &written, NULL) && written == (DWORD)bytes - 1;
+    if (!saved)
+        *error = GetLastError();
+    HANDLE loads = CreateFileW(L"X:\\muyu-load.log", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+        NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (loads != INVALID_HANDLE_VALUE) {
+        DWORD length;
+        if (ReadFile(loads, text, sizeof(text), &length, NULL) && length)
+            WriteFile(log, text, length, &written, NULL);
+        CloseHandle(loads);
+    }
+    CloseHandle(log);
+    return saved;
+}
+
 static BOOL save_snapshot(void)
 {
-    wchar_t volume[MAX_PATH], path[MAX_PATH], filesystem[32];
-    HANDLE search = FindFirstVolumeW(volume, _countof(volume));
-    if (search == INVALID_HANDLE_VALUE)
-        return FALSE;
+    wchar_t volume[MAX_PATH];
+    DWORD error = ERROR_NOT_FOUND;
     BOOL saved = FALSE;
-    do {
-        if (!GetVolumeInformationW(volume, NULL, 0, NULL, NULL, NULL, filesystem, _countof(filesystem)) ||
-            _wcsicmp(filesystem, L"FAT32"))
-            continue;
-        swprintf(path, _countof(path), L"%lsmuyu-boot.log", volume);
-        if (GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES)
-            continue;
-        swprintf(path, _countof(path), L"%lssources\\boot.wim", volume);
-        if (GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES)
-            continue;
-        swprintf(path, _countof(path), L"%lsmuyu-pe.log", volume);
-        HANDLE log = CreateFileW(path, FILE_APPEND_DATA, FILE_SHARE_READ, NULL,
-            OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
-        if (log == INVALID_HANDLE_VALUE)
-            continue;
-        char text[8192];
-        int bytes = WideCharToMultiByte(CP_UTF8, 0, report, -1, text, sizeof(text), NULL, NULL);
+    HANDLE search = FindFirstVolumeW(volume, _countof(volume));
+    if (search != INVALID_HANDLE_VALUE) {
+        do {
+            saved = append_snapshot(volume, &error);
+        } while (!saved && FindNextVolumeW(search, volume, _countof(volume)));
+        FindVolumeClose(search);
+    }
+    for (unsigned number = 1; !saved && number <= 256; ++number) {
+        swprintf(volume, _countof(volume), L"\\\\?\\GLOBALROOT\\Device\\HarddiskVolume%u\\", number);
+        saved = append_snapshot(volume, &error);
+    }
+    HANDLE result = CreateFileW(L"X:\\muyu-log-status", GENERIC_WRITE, FILE_SHARE_READ,
+        NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (result != INVALID_HANDLE_VALUE) {
         DWORD written;
-        saved = bytes > 1 && WriteFile(log, text, bytes - 1, &written, NULL) && written == (DWORD)bytes - 1;
-        CloseHandle(log);
-        break;
-    } while (FindNextVolumeW(search, volume, _countof(volume)));
-    FindVolumeClose(search);
+        if (saved)
+            error = ERROR_SUCCESS;
+        WriteFile(result, &error, sizeof(error), &written, NULL);
+        CloseHandle(result);
+    }
     return saved;
 }
 
@@ -247,7 +283,8 @@ static void collect(void)
         }
     }
     free(ids);
-    size_t used = swprintf(report, _countof(report), L"Device Up/Seen Service         Code NTSTATUS\r\n");
+    size_t used = swprintf(report, _countof(report), L"\r\n[%llu ms] Device Up/Seen Service Code NTSTATUS\r\n",
+        (unsigned long long)GetTickCount64());
     for (size_t index = 0; index < _countof(groups); ++index) {
         DeviceGroup *group = &groups[index];
         int count = swprintf(report + used, _countof(report) - used,
@@ -268,6 +305,20 @@ static LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM param, LPA
     }
     if (message == WM_TIMER && param == 2) {
         collect();
+        HANDLE result = CreateFileW(L"X:\\muyu-log-status", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+            NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+        if (result != INVALID_HANDLE_VALUE) {
+            DWORD error, length;
+            if (ReadFile(result, &error, sizeof(error), &length, NULL) && length == sizeof(error)) {
+                wchar_t title[128];
+                if (error)
+                    swprintf(title, _countof(title), L"muyu  |  Running / Present    FAT32 log error %lu", error);
+                else
+                    lstrcpyW(title, L"muyu  |  Running / Present    FAT32 log saved");
+                SetWindowTextW(window, title);
+            }
+            CloseHandle(result);
+        }
         InvalidateRect(window, NULL, FALSE);
         return 0;
     }
@@ -314,6 +365,17 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR args, int show
 {
     (void)previous;
     (void)show;
+    if (!wcscmp(args, L"--wait-spi")) {
+        for (unsigned attempt = 0; attempt < 20; ++attempt) {
+            collect();
+            for (size_t index = 0; index < _countof(groups); ++index)
+                if (!wcscmp(groups[index].label, L"SPI4") && groups[index].started &&
+                    !_wcsicmp(groups[index].driver, L"qcspi"))
+                    return 0;
+            Sleep(500);
+        }
+        return 1;
+    }
     if (!wcscmp(args, L"--report") || !wcscmp(args, L"--save-report")) {
         collect();
         fputws(report, stdout);
