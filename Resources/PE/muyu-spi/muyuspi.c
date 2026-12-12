@@ -173,6 +173,20 @@ static NTSTATUS PrepareHardware(WDFDEVICE device, WDFCMRESLIST raw, WDFCMRESLIST
     return found ? STATUS_SUCCESS : STATUS_DEVICE_CONFIGURATION_ERROR;
 }
 
+static BOOLEAN allow_se_dma(void)
+{
+    WDFKEY key;
+    ULONG enabled = 0;
+    DECLARE_CONST_UNICODE_STRING(name, L"AllowSeDma");
+    NTSTATUS status = WdfDriverOpenParametersRegistryKey(WdfGetDriver(), KEY_QUERY_VALUE,
+        WDF_NO_OBJECT_ATTRIBUTES, &key);
+    if (!NT_SUCCESS(status))
+        return FALSE;
+    status = WdfRegistryQueryULong(key, &name, &enabled);
+    WdfRegistryClose(key);
+    return NT_SUCCESS(status) && enabled == 1;
+}
+
 static NTSTATUS prepare_dma(WDFDEVICE device, DMA_BUFFER *dma)
 {
     NTSTATUS status;
@@ -225,10 +239,20 @@ static NTSTATUS start_engine(WDFDEVICE device, MUYU_SPI *spi)
     ULONG rx = read_reg(engine, UKE_GENI_HW_PARAM_1);
     ULONG interfaces = read_reg(engine, GENI_IF_DISABLE_RO);
     ULONG dma_if = read_reg(engine, DMA_IF_EN_RO);
+    spi->tx_depth = (tx >> 16) & 0xff;
+    spi->rx_depth = (rx >> 16) & 0xff;
+    record(L"Depth", (spi->tx_depth << 16) | spi->rx_depth);
     record(L"Interface", interfaces);
     record(L"DmaIf", dma_if);
+    record(L"GeniStatus", read_reg(engine, UKE_GENI_STATUS));
+    record(L"GsiEvents", read_reg(engine, UKE_GENI_GSI_EVENT_EN));
+    record(L"InitialMode", read_reg(engine, UKE_GENI_DMA_MODE_EN));
     spi->use_dma = (interfaces & FIFO_DISABLED) != 0;
     if (spi->use_dma) {
+        if (!allow_se_dma()) {
+            record(L"DmaBlocked", 1);
+            return STATUS_NOT_SUPPORTED;
+        }
         if (interfaces == MAXULONG || dma_if == MAXULONG || !(dma_if & 1U))
             return STATUS_NOT_SUPPORTED;
         ULONG debug = read_reg(engine, DMA_DEBUG);
@@ -239,9 +263,6 @@ static NTSTATUS start_engine(WDFDEVICE device, MUYU_SPI *spi)
         if (!NT_SUCCESS(status))
             return status;
     }
-    spi->tx_depth = (tx >> 16) & 0xff;
-    spi->rx_depth = (rx >> 16) & 0xff;
-    record(L"Depth", (spi->tx_depth << 16) | spi->rx_depth);
     if (((tx >> 24) & 0x3f) != 32 || ((rx >> 24) & 0x3f) != 32 ||
         spi->tx_depth < 4 || spi->rx_depth < 4 ||
         spi->tx_depth > FIFO_LIMIT || spi->rx_depth > FIFO_LIMIT)
@@ -338,6 +359,7 @@ static NTSTATUS EnterD0(WDFDEVICE device, WDF_POWER_DEVICE_STATE previous)
     record(L"Irq", 0);
     record(L"Revision", 0);
     record(L"Mode", 0);
+    record(L"DmaBlocked", 0);
     record(L"Loop", STATUS_NOT_SUPPORTED);
     NTSTATUS status = start_engine(device, spi);
     if (!NT_SUCCESS(status)) {

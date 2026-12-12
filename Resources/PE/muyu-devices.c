@@ -72,6 +72,42 @@ static DWORD touch_value(const wchar_t *name)
     return driver_value(L"SYSTEM\\CurrentControlSet\\Services\\nt36xxx\\Parameters", name);
 }
 
+static DWORD save_iort(const wchar_t *volume)
+{
+    const DWORD provider = 0x41435049, table = 0x54524F49;
+    UINT length = GetSystemFirmwareTable(provider, table, NULL, 0);
+    if (!length)
+        return GetLastError();
+    if (length < 48 || length > 1024 * 1024)
+        return ERROR_INVALID_DATA;
+    BYTE *data = malloc(length);
+    if (!data)
+        return ERROR_OUTOFMEMORY;
+    DWORD status = ERROR_INVALID_DATA, declared;
+    if (GetSystemFirmwareTable(provider, table, data, length) == length) {
+        BYTE checksum = 0;
+        for (UINT index = 0; index < length; ++index)
+            checksum += data[index];
+        memcpy(&declared, data + 4, sizeof(declared));
+        if (!checksum && declared == length && !memcmp(data, "IORT", 4)) {
+            wchar_t path[MAX_PATH];
+            swprintf(path, _countof(path), L"%lsmuyu-iort.bin", volume);
+            HANDLE file = CreateFileW(path, GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS,
+                FILE_ATTRIBUTE_NORMAL | FILE_FLAG_WRITE_THROUGH, NULL);
+            if (file == INVALID_HANDLE_VALUE) {
+                status = GetLastError();
+            } else {
+                DWORD written;
+                status = WriteFile(file, data, length, &written, NULL) && written == length
+                    ? ERROR_SUCCESS : ERROR_WRITE_FAULT;
+                CloseHandle(file);
+            }
+        }
+    }
+    free(data);
+    return status;
+}
+
 static BOOL append_snapshot(const wchar_t *volume, DWORD *error)
 {
     wchar_t path[MAX_PATH], filesystem[32];
@@ -108,6 +144,13 @@ static BOOL append_snapshot(const wchar_t *volume, DWORD *error)
     BOOL saved = bytes > 1 && WriteFile(log, text, bytes - 1, &written, NULL) && written == (DWORD)bytes - 1;
     if (!saved)
         *error = ERROR_WRITE_FAULT;
+    if (saved && fifo_test()) {
+        int count = snprintf(text, sizeof(text), "IORT save status=%lu\r\n", save_iort(volume));
+        if (count <= 0 || !WriteFile(log, text, count, &written, NULL) || written != (DWORD)count) {
+            *error = ERROR_WRITE_FAULT;
+            saved = FALSE;
+        }
+    }
     HANDLE loads = CreateFileW(L"X:\\muyu-load.log", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
         NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
     if (loads != INVALID_HANDLE_VALUE) {
@@ -354,8 +397,9 @@ static void collect_diagnostics(void)
     BOOL test = GetFileAttributesW(L"X:\\Windows\\System32\\muyu-touch-test") != INVALID_FILE_ATTRIBUTES;
     if (fifo_test()) {
         swprintf(diagnostics, _countof(diagnostics),
-            L"THP6 %ls Step=%lu SPI=%08lX Touch=%ls %lu/%lu Err=%08lX Ports=%ls FAT32=%ls",
-            (spi_value(L"Mode") & 1) ? L"DMA" : spi, spi_value(L"Stage"), spi_value(L"Error"),
+            L"THP7 %ls Step=%lu SPI=%08lX Touch=%ls %lu/%lu Err=%08lX Ports=%ls FAT32=%ls",
+            spi_value(L"DmaBlocked") ? L"DMA off" : (spi_value(L"Mode") & 1) ? L"DMA" : spi,
+            spi_value(L"Stage"), spi_value(L"Error"),
             touch, touch_value(L"Load"), touch_value(L"Stage"), touch_value(L"Error"), ports, log);
         return;
     }
@@ -435,11 +479,13 @@ static BOOL collect(BOOL include_details)
             swprintf(report + used, _countof(report) - used,
                 L"%ls\r\nChip=%08lX Header=%08lX PollStatus=%08lX\r\n"
                 L"SpiLoad=%lu Rev=%04lX SpiErr=%08lX CoreHz=%lu Depth=%08lX Interface=%08lX Irq=%08lX\r\n"
+                L"DmaBlocked=%lu InitialMode=%08lX GsiEvents=%08lX\r\n"
                 L"DmaIf=%08lX Mode=%08lX Loop=%08lX GeniStatus=%08lX DmaDebug=%08lX AfterReset=%08lX\r\n"
                 L"TxStatus=%08lX RxStatus=%08lX TxCount=%lu RxCount=%lu Length=%lu\r\n",
                 diagnostics, touch_value(L"Chip"), touch_value(L"Header"), touch_value(L"PollStatus"),
                 spi_value(L"Load"), spi_value(L"Revision") & 0xffff, spi_value(L"Error"),
                 spi_value(L"CoreHz"), spi_value(L"Depth"), spi_value(L"Interface"), spi_value(L"Irq"),
+                spi_value(L"DmaBlocked"), spi_value(L"InitialMode"), spi_value(L"GsiEvents"),
                 spi_value(L"DmaIf"), spi_value(L"Mode"), spi_value(L"Loop"), spi_value(L"GeniStatus"),
                 spi_value(L"DmaDebug"), spi_value(L"AfterReset"), spi_value(L"TxStatus"),
                 spi_value(L"RxStatus"), spi_value(L"TxCount"), spi_value(L"RxCount"), spi_value(L"Length"));
