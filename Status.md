@@ -1341,8 +1341,9 @@
 **Contributors:** [Sinetek (mail)](mailto:philmb3487@proton.me), [Sinetek (gitlab)](https://gitlab.com/philmb3487/)
 
 > [!NOTE]
-> The Windows boot ACPI path is an experimental port shared with `peridot` and still requires on-device validation.
-> USB PE testing requires ARM64 media formatted as FAT32 with `\EFI\BOOT\BOOTAA64.EFI`.
+> Microsoft WinPE ARM64 26100.1 reached the command prompt on the Xiaomi Pad 7 Pro
+> after booting from an internal FAT32 partition. See the [WinPE notes](Resources/PE/README.md)
+> for driver matching and the remaining touch and USB limitations.
 
 ### UEFI Status
 
@@ -1355,7 +1356,7 @@
 | USB Device Mode    |              | ✅    |
 | USB Power Delivery |              | ❌    |
 | Mass Storage       |              | ✅    |
-| Windows Boot       | Experimental, unverified | ❔    |
+| Windows Boot       | ARM64 WinPE verified, full Windows untested | ⚠️    |
 | Linux Boot         |              | ❌    |
 
 ## Xiaomi Poco F6
