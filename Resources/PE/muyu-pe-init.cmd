@@ -11,6 +11,7 @@ if "%~1"=="" (
 )
 
 :inventory
+if "%~1"=="" if exist "%SystemRoot%\System32\muyu-touch-test" call :touchtest
 rem Locate the FAT32 PE volume by looking for the boot.wim that UEFI booted.
 set "LOG=X:\muyu-pe.log"
 for %%D in (C D E F G H I J K L M N O P Q R S T U V W Y Z) do (
@@ -33,22 +34,6 @@ if /i "%~1"=="usb-host" (
 )
 if not "%~1"=="" exit /b 2
 
-if exist "%SystemRoot%\System32\muyu-touch-test" (
-  set "INVENTORY=!LOG!"
-  set "LOG=X:\muyu-load.log"
-  echo ===== muyu THP test %DATE% %TIME% =====>"!LOG!"
-  "%SystemRoot%\System32\muyu-devices.exe" --save-report >nul
-  call :load qcspi8280
-  "%SystemRoot%\System32\muyu-devices.exe" --wait-spi
-  if errorlevel 1 (
-    echo SPI4 did not start, skipping touch>>"!LOG!"
-  ) else (
-    "%SystemRoot%\System32\muyu-devices.exe" --save-report >nul
-    call :load nt36xxx
-  )
-  "%SystemRoot%\System32\muyu-devices.exe" --save-report >nul
-  set "LOG=!INVENTORY!"
-)
 echo ===== muyu PE init %DATE% %TIME% =====>>"%LOG%"
 echo [1] PnP devices>>"%LOG%"
 set "REPORT=--report"
@@ -68,6 +53,38 @@ echo list disk | diskpart >>"%LOG%" 2>&1
 echo done>>"%LOG%"
 exit /b 0
 
+:touchtest
+set "LOG=X:\muyu-load.log"
+echo ===== muyu THP2 %DATE% %TIME% =====>"%LOG%"
+call :bind spi qcspi8280
+if errorlevel 1 (
+  >X:\muyu-touch.txt echo skip
+  echo SPI4 did not start, skipping touch>>"%LOG%"
+) else (
+  call :bind touch nt36xxx
+)
+"%SystemRoot%\System32\muyu-devices.exe" --save-report >nul
+exit /b 0
+
+:bind
+>X:\muyu-%~1.txt echo PnP
+"%SystemRoot%\System32\muyu-devices.exe" --wait-%~1
+if not errorlevel 1 (
+  >X:\muyu-%~1.txt echo ready
+  echo %~2 started via PnP>>"%LOG%"
+  exit /b 0
+)
+if errorlevel 2 (
+  >X:\muyu-%~1.txt echo bound
+  echo %~2 already bound but failed to start>>"%LOG%"
+  exit /b 1
+)
+>X:\muyu-%~1.txt echo load
+call :load %~2
+>X:\muyu-%~1.txt echo !errorlevel!
+"%SystemRoot%\System32\muyu-devices.exe" --wait-%~1
+exit /b !errorlevel!
+
 :load
 if not exist "X:\Drivers\%~1\*.inf" (
   echo [%DATE% %TIME%] Package %~1 missing>>"%LOG%"
@@ -75,7 +92,7 @@ if not exist "X:\Drivers\%~1\*.inf" (
 )
 for %%I in ("X:\Drivers\%~1\*.inf") do (
   echo [%DATE% %TIME%] drvload %%~nxI started>>"%LOG%"
-  drvload "%%~fI" >>"%LOG%" 2>&1
+  "%SystemRoot%\System32\drvload.exe" "%%~fI" >>"%LOG%" 2>&1
   set "RESULT=!errorlevel!"
   echo [%DATE% %TIME%] drvload %%~nxI returned !RESULT!>>"%LOG%"
   if not "!RESULT!"=="0" exit /b !RESULT!

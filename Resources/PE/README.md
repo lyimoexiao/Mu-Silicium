@@ -30,8 +30,9 @@ drive letter. Otherwise the script keeps the inventory on `X:`. The native
 logger tries volume GUIDs and then `GLOBALROOT\Device\HarddiskVolumeN`
 paths for hidden volumes. It appends snapshots and the test load log only
 to a FAT32 volume containing both `muyu-boot.log` and `sources\boot.wim`.
-The status window title shows whether a snapshot was saved. Error 1168
-means no matching volume was accessible. `muyu-devices.exe --report`
+The last row shows `FAT32=OK` after a successful write. A dash means
+there is no result yet. `E1168` means no matching volume was accessible.
+`muyu-devices.exe --report`
 prints one snapshot without writing to the PE partition.
 
 The overlay restores missing `storufs.sys` and `ufxsynopsys.sys` from the
@@ -60,7 +61,11 @@ can match `qcspi8280` by hardware ID alone. The staged `qcgpio8280`
 package targets `QCOM060C` and does not match `QCOM050D`. The muyu DSDT
 therefore exposes the SPI connection without a pin 54 interrupt or a
 dependency on the unbound GPIO controller. Use the polling driver with
-this DSDT.
+this DSDT. The SPI controller needs both an integer `_UID` and the
+Unicode `_STR` value `QUP_1_SE_4`. The ARM64 `qcspi8280` driver evaluates
+both when adding the device. A missing result can produce Code 31 with
+`C000009A`. The SM8650 device tree assigns the engine at `0x00A90000`
+to `GCC_QUPV3_WRAP1_S4_CLK`.
 
 ## Touch and USB tests
 
@@ -73,15 +78,45 @@ catalog after signing the `.sys`. Use the test certificate and test-signing
 boot entry on the PE test media.
 
 To test without a keyboard, build a separate image with `--touch-test`
-and `--out pe-work\muyu-thp.wim`. This places a marker in System32.
-After launching both consoles, the test script calls `drvload` for
-`qcspi8280`, waits up to ten seconds for `qcspi` to start on `QCOM060E`
-and only then tries `nt36xxx`. It saves PnP snapshots around these steps.
+and `--out pe-work\muyu-thp2.wim`. This places a marker in System32.
 The patcher leaves the BCD and certificate stores alone. Add the public
 test certificate to the offline test image's Root and TrustedPublisher
 stores. Give the test image its own BCD entry with both `device` and
 `osdevice` pointing to its WIM. Enable test signing only for that entry.
 Keep the original WIM and default entry available for recovery.
+
+Use DISM from an elevated PowerShell session to register the two packages
+in the test image's DriverStore before PnP starts. Use an empty mount
+directory. If either installation fails, unmount with `/Discard`.
+
+```powershell
+$mount = (New-Item -ItemType Directory pe-work\thp2-mount -ErrorAction Stop).FullName
+dism.exe /Mount-Image /ImageFile:pe-work\muyu-thp2.wim /Index:1 /MountDir:$mount
+if ($LASTEXITCODE) { throw 'Mount failed' }
+try {
+    foreach ($driver in 'qcspi8280', 'nt36xxx') {
+        dism.exe /Image:$mount /Add-Driver /Driver:Resources\PE\Drivers\$driver\$driver.inf
+        if ($LASTEXITCODE) { throw "Could not stage $driver" }
+    }
+    dism.exe /Image:$mount /Get-Drivers /Format:Table
+    if ($LASTEXITCODE) { throw 'Driver enumeration failed' }
+} catch {
+    dism.exe /Unmount-Image /MountDir:$mount /Discard
+    throw
+}
+dism.exe /Unmount-Image /MountDir:$mount /Commit /CheckIntegrity
+if ($LASTEXITCODE) { throw 'Commit failed' }
+.\wimlib\wimlib-imagex.exe verify pe-work\muyu-thp2.wim
+```
+
+The `THP2` row shows the startup script's results. It waits for the
+expected SPI service before trying the touch driver. `ready` means PnP
+started the expected service, `bound` means a service was assigned but
+the expected one did not start, and `skip` means the script stopped at
+SPI. A number is the fallback `drvload` exit code. The live device rows
+show the current state. `Ports` reports the root hub's connection status
+in port order. `0` means disconnected, `1` connected, `2` failed
+enumeration and `?` a failed query.
 
 For manual loading, run `muyu-pe-init.cmd spi` to test the SPI driver.
 Run `muyu-pe-init.cmd touch` to load the SPI and touch drivers.
@@ -96,11 +131,16 @@ The PE should already contain the ARM64 URS, UFX and xHCI drivers. Check
 device. Test USB 2.0 and SuperSpeed separately.
 
 The muyu firmware enables the vendor Type-C attach handler for both data
-roles and retries failed port reads. When the power protocol reports DFP
+roles and retries failed port reads. A direct change between UFP and DFP
+triggers a detach followed by a fresh poll, even if neither poll sampled
+the unplugged state. When the power protocol reports DFP
 before console setup, the boot manager skips the default peripheral request.
 The `TypeC Menu` and `TypeC Ready` records include protocol status and the
 reported role. With `Power=Success`, role 0 means detached, 1 means UFP
-and 2 means DFP. `Defer=1` means the peripheral request was skipped. Rebuild the
+and 2 means DFP. `Defer=1` means the peripheral request was skipped.
+`Samples` counts detached, UFP, DFP and unknown or failed reads in that
+order at 250 ms intervals. `Vbus` and `SourceOK` are power protocol
+reports, with 255 indicating an unavailable reading. Rebuild the
 driver from its original binary with `python Binaries/muyu/make_usb_config.py`.
 The firmware writes `USB Menu` and `USB Ready` to `muyu-boot.log` before
 entering the menu and at ReadyToBoot. `HC` counts host controllers and

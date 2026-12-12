@@ -44,18 +44,26 @@ STATIC CONST CHAR8 *ComboMessage = "[Volume Up] Boot Manager";
 typedef struct {
   UINT32 Status[2];
   UINT32 Role;
-  UINT32 Reserved[13];
+  UINT32 Sink;
+  UINT32 Source;
+  UINT32 Orientation;
+  UINT32 Reserved[10];
 } MU_USB_PORT_STATUS;
 
 typedef struct {
   UINT64     Revision;
-  VOID       *Reserved[5];
+  VOID       *GetHardwareInfo;
+  EFI_STATUS (EFIAPI *GetVbusDetect)(UINT8 Port, BOOLEAN *Detected);
+  EFI_STATUS (EFIAPI *GetVbusSourceOk)(UINT8 Port, BOOLEAN *Ready);
+  VOID       *Reserved[2];
   EFI_STATUS (EFIAPI *GetTypeCPortStatus)(UINT8 Port, MU_USB_PORT_STATUS *PortStatus);
 } MU_USB_POWER_PROTOCOL;
 
 STATIC EFI_GUID mUsbPowerGuid  = { 0xe07df17e, 0xe79e, 0x4150, { 0x93, 0x78, 0x50, 0x62, 0x3a, 0x14, 0x99, 0x4a } };
 STATIC EFI_GUID mUsbConfigGuid = { 0xe722b03f, 0xb250, 0x42ce, { 0x8e, 0xbd, 0x5b, 0xd5, 0x18, 0x12, 0xd0, 0x37 } };
 STATIC BOOLEAN  mDeferredPeripheralInit;
+STATIC UINT32   mInitialRole = MAX_UINT32;
+STATIC UINT32   mUsbSamples[4];
 
 STATIC
 EFI_STATUS
@@ -76,6 +84,49 @@ ReadUsbPartner (
   }
 
   return Power->GetTypeCPortStatus (0, PortStatus);
+}
+
+STATIC
+VOID
+EFIAPI
+SampleUsbPartner (
+  IN EFI_EVENT Event,
+  IN VOID      *Context
+  )
+{
+  MU_USB_PORT_STATUS Port = { 0 };
+  EFI_STATUS         Status;
+
+  Status = ReadUsbPartner (&Port);
+  mUsbSamples[(!EFI_ERROR (Status) && (Port.Role <= 2)) ? Port.Role : 3]++;
+}
+
+STATIC
+VOID
+LogUsbPower (
+  IN MU_USB_PORT_STATUS *Port
+  )
+{
+  MU_USB_POWER_PROTOCOL *Power;
+  BOOLEAN               Vbus   = 0xFF;
+  BOOLEAN               Source = 0xFF;
+  CHAR16                Message[128];
+
+  if (!EFI_ERROR (gBS->LocateProtocol (&mUsbPowerGuid, NULL, (VOID **)&Power)) &&
+      (Power != NULL) && (Power->Revision == 0x10003)) {
+    if ((Power->GetVbusDetect != NULL) && EFI_ERROR (Power->GetVbusDetect (0, &Vbus))) {
+      Vbus = 0xFF;
+    }
+    if ((Power->GetVbusSourceOk != NULL) && EFI_ERROR (Power->GetVbusSourceOk (0, &Source))) {
+      Source = 0xFF;
+    }
+  }
+  UnicodeSPrint (
+    Message, sizeof (Message), L"TypeC Initial=%x Samples=%u,%u,%u,%u Vbus=%u SourceOK=%u CC=%u Sink=%u Source=%u",
+    mInitialRole, mUsbSamples[0], mUsbSamples[1], mUsbSamples[2], mUsbSamples[3],
+    Vbus, Source, Port->Orientation, Port->Sink, Port->Source
+    );
+  MuBootLogWrite (Message);
 }
 
 STATIC
@@ -156,6 +207,7 @@ LogUsbDevices (
       Port.Status[0], Port.Status[1], mDeferredPeripheralInit
       );
     MuBootLogWrite (Message);
+    LogUsbPower (&Port);
   }
 
   Status = gBS->LocateHandleBuffer (ByProtocol, &gEfiUsb2HcProtocolGuid, NULL, &Controllers, &Handles);
@@ -361,7 +413,18 @@ PlatformBootManagerBeforeConsole ()
   if (FixedPcdGetBool (PcdUseUsbTypeCPartner)) {
     MU_USB_PORT_STATUS Port = { 0 };
 
-    mDeferredPeripheralInit = !EFI_ERROR (ReadUsbPartner (&Port)) && (Port.Role == 2);
+    for (UINTN Attempt = 0; Attempt < 3; Attempt++) {
+      if (Attempt != 0) {
+        gBS->Stall (100000);
+      }
+      if (!EFI_ERROR (ReadUsbPartner (&Port))) {
+        mInitialRole = Port.Role;
+        if ((Port.Role == 1) || (Port.Role == 2)) {
+          break;
+        }
+      }
+    }
+    mDeferredPeripheralInit = (mInitialRole == 2);
   }
 
   if (!mDeferredPeripheralInit) {
@@ -436,6 +499,17 @@ PlatformBootManagerAfterConsole ()
   PrintLastBootStage ();
   SetBootStage (L"BootManagerAfterConsole");
   if (FixedPcdGetBool (PcdLogUsbDevices)) {
+    if (FixedPcdGetBool (PcdUseUsbTypeCPartner)) {
+      EFI_EVENT SampleEvent;
+
+      Status = gBS->CreateEvent (EVT_TIMER | EVT_NOTIFY_SIGNAL, TPL_CALLBACK, SampleUsbPartner, NULL, &SampleEvent);
+      if (!EFI_ERROR (Status)) {
+        Status = gBS->SetTimer (SampleEvent, TimerPeriodic, EFI_TIMER_PERIOD_MILLISECONDS (250));
+        if (EFI_ERROR (Status)) {
+          gBS->CloseEvent (SampleEvent);
+        }
+      }
+    }
     LogUsbDevices (NULL, NULL);
     Status = EfiCreateEventReadyToBootEx (TPL_CALLBACK, LogUsbDevices, NULL, &UsbReadyEvent);
     if (EFI_ERROR (Status)) {

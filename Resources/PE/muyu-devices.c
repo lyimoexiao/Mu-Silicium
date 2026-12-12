@@ -6,8 +6,11 @@
 #include <cfgmgr32.h>
 #include <initguid.h>
 #include <devpkey.h>
+#include <winioctl.h>
+#include <usbioctl.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <wchar.h>
 
 #ifndef _countof
@@ -41,6 +44,8 @@ static DeviceGroup groups[] = {
 };
 
 static wchar_t report[2048];
+static wchar_t diagnostics[160];
+static wchar_t ports[40];
 static HFONT font;
 static RECT work_area;
 static int band_height;
@@ -51,12 +56,19 @@ static BOOL append_snapshot(const wchar_t *volume, DWORD *error)
     swprintf(path, _countof(path), L"%lsmuyu-boot.log", volume);
     HANDLE marker = CreateFileW(path, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE,
         NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
-    if (marker == INVALID_HANDLE_VALUE)
+    if (marker == INVALID_HANDLE_VALUE) {
+        if (*error == ERROR_NOT_FOUND && GetLastError() == ERROR_ACCESS_DENIED)
+            *error = ERROR_ACCESS_DENIED;
         return FALSE;
-    BOOL fat = GetVolumeInformationByHandleW(marker, NULL, 0, NULL, NULL, NULL,
-        filesystem, _countof(filesystem)) && !_wcsicmp(filesystem, L"FAT32");
+    }
+    BOOL known = GetVolumeInformationByHandleW(marker, NULL, 0, NULL, NULL, NULL,
+        filesystem, _countof(filesystem));
     CloseHandle(marker);
-    if (!fat)
+    if (!known && !GetVolumeInformationW(volume, NULL, 0, NULL, NULL, NULL, filesystem, _countof(filesystem))) {
+        *error = GetLastError();
+        return FALSE;
+    }
+    if (_wcsicmp(filesystem, L"FAT32"))
         return FALSE;
     swprintf(path, _countof(path), L"%lssources\\boot.wim", volume);
     if (GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES)
@@ -73,13 +85,16 @@ static BOOL append_snapshot(const wchar_t *volume, DWORD *error)
     DWORD written;
     BOOL saved = bytes > 1 && WriteFile(log, text, bytes - 1, &written, NULL) && written == (DWORD)bytes - 1;
     if (!saved)
-        *error = GetLastError();
+        *error = ERROR_WRITE_FAULT;
     HANDLE loads = CreateFileW(L"X:\\muyu-load.log", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
         NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
     if (loads != INVALID_HANDLE_VALUE) {
         DWORD length;
-        if (ReadFile(loads, text, sizeof(text), &length, NULL) && length)
-            WriteFile(log, text, length, &written, NULL);
+        if (ReadFile(loads, text, sizeof(text), &length, NULL) && length &&
+            (!WriteFile(log, text, length, &written, NULL) || written != length)) {
+            *error = ERROR_WRITE_FAULT;
+            saved = FALSE;
+        }
         CloseHandle(loads);
     }
     CloseHandle(log);
@@ -194,7 +209,7 @@ static void layout(HWND window)
             DeleteObject(font);
         font = CreateFontW(-size, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
             OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, FIXED_PITCH, L"Consolas");
-        band_height = size * 6 + GetSystemMetrics(SM_CYCAPTION) + 12;
+        band_height = size * 7 + GetSystemMetrics(SM_CYCAPTION) + 12;
         SetWindowPos(window, NULL, area.left, area.bottom - band_height, width, band_height,
             SWP_NOACTIVATE | SWP_NOZORDER);
         InvalidateRect(window, NULL, FALSE);
@@ -231,20 +246,103 @@ static void layout(HWND window)
         KillTimer(window, 1);
 }
 
-static void collect(void)
+static void query_ports(wchar_t *id)
 {
+    GUID hub_class = GUID_DEVINTERFACE_USB_HUB;
+    ULONG length;
+    if (CM_Get_Device_Interface_List_SizeW(&length, &hub_class, id,
+            CM_GET_DEVICE_INTERFACE_LIST_PRESENT) != CR_SUCCESS || length < 2)
+        return;
+    wchar_t *paths = calloc(length, sizeof(wchar_t));
+    if (!paths)
+        return;
+    HANDLE hub = INVALID_HANDLE_VALUE;
+    if (CM_Get_Device_Interface_ListW(&hub_class, id, paths, length,
+            CM_GET_DEVICE_INTERFACE_LIST_PRESENT) == CR_SUCCESS && *paths)
+        hub = CreateFileW(paths, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+            NULL, OPEN_EXISTING, 0, NULL);
+    DWORD error = GetLastError();
+    free(paths);
+    if (hub == INVALID_HANDLE_VALUE) {
+        swprintf(ports, _countof(ports), L"open-%lu", error);
+        return;
+    }
+    USB_NODE_INFORMATION hub_info = {0};
+    DWORD bytes;
+    hub_info.NodeType = UsbHub;
+    if (DeviceIoControl(hub, IOCTL_USB_GET_NODE_INFORMATION, &hub_info, sizeof(hub_info),
+            &hub_info, sizeof(hub_info), &bytes, NULL)) {
+        unsigned count = hub_info.u.HubInformation.HubDescriptor.bNumberOfPorts;
+        for (unsigned index = 0; index < count && index < _countof(ports) - 1; ++index) {
+            BYTE buffer[sizeof(USB_NODE_CONNECTION_INFORMATION_EX) + 32 * sizeof(USB_PIPE_INFO)] = {0};
+            PUSB_NODE_CONNECTION_INFORMATION_EX info = (PUSB_NODE_CONNECTION_INFORMATION_EX)buffer;
+            info->ConnectionIndex = index + 1;
+            BOOL read = DeviceIoControl(hub, IOCTL_USB_GET_NODE_CONNECTION_INFORMATION_EX,
+                info, sizeof(buffer), info, sizeof(buffer), &bytes, NULL);
+            ports[index] = read && bytes >= sizeof(*info) && (unsigned)info->ConnectionStatus <= 10
+                ? L"0123456789A"[info->ConnectionStatus] : L'?';
+            ports[index + 1] = 0;
+        }
+    } else {
+        swprintf(ports, _countof(ports), L"hub-%lu", GetLastError());
+    }
+    CloseHandle(hub);
+}
+
+static void read_step(const wchar_t *path, wchar_t *step, int size)
+{
+    char value[16];
+    DWORD bytes;
+    lstrcpynW(step, L"-", size);
+    HANDLE file = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+        NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (file == INVALID_HANDLE_VALUE)
+        return;
+    if (ReadFile(file, value, sizeof(value) - 1, &bytes, NULL) && bytes) {
+        value[bytes] = 0;
+        value[strcspn(value, "\r\n")] = 0;
+        MultiByteToWideChar(CP_ACP, 0, value, -1, step, size);
+    }
+    CloseHandle(file);
+}
+
+static void collect_diagnostics(void)
+{
+    wchar_t spi[16], touch[16], log[24] = L"-";
+    read_step(L"X:\\muyu-spi.txt", spi, _countof(spi));
+    read_step(L"X:\\muyu-touch.txt", touch, _countof(touch));
+    HANDLE result = CreateFileW(L"X:\\muyu-log-status", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+        NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (result != INVALID_HANDLE_VALUE) {
+        DWORD error, length;
+        if (ReadFile(result, &error, sizeof(error), &length, NULL) && length == sizeof(error)) {
+            if (error)
+                swprintf(log, _countof(log), L"E%lu", error);
+            else
+                lstrcpyW(log, L"OK");
+        }
+        CloseHandle(result);
+    }
+    BOOL test = GetFileAttributesW(L"X:\\Windows\\System32\\muyu-touch-test") != INVALID_FILE_ATTRIBUTES;
+    swprintf(diagnostics, _countof(diagnostics), L"%ls   SPI=%ls   Touch=%ls   Ports=%ls   FAT32=%ls",
+        test ? L"THP2" : L"Base", spi, touch, ports, log);
+}
+
+static BOOL collect(BOOL include_details)
+{
+    lstrcpyW(ports, L"-");
     ULONG length;
     CONFIGRET result = CM_Get_Device_ID_List_SizeW(&length, NULL, CM_GETIDLIST_FILTER_PRESENT);
     wchar_t *ids = result == CR_SUCCESS ? calloc(length, sizeof(wchar_t)) : NULL;
     if (ids == NULL) {
         swprintf(report, _countof(report), L"PnP list unavailable (%lu)", result);
-        return;
+        return FALSE;
     }
     result = CM_Get_Device_ID_ListW(NULL, ids, length, CM_GETIDLIST_FILTER_PRESENT);
     if (result != CR_SUCCESS) {
         free(ids);
         swprintf(report, _countof(report), L"PnP scan failed (%lu)", result);
-        return;
+        return FALSE;
     }
     for (size_t index = 0; index < _countof(groups); ++index) {
         DeviceGroup *group = &groups[index];
@@ -261,6 +359,8 @@ static void collect(void)
         ULONG bytes = sizeof(service);
         if (CM_Get_DevNode_Registry_PropertyW(node, CM_DRP_SERVICE, NULL, service, &bytes, 0) != CR_SUCCESS)
             service[0] = 0;
+        if (include_details && (flags & DN_STARTED) && !_wcsnicmp(id, L"USB\\ROOT_HUB", 12))
+            query_ports(id);
         for (size_t index = 0; index < _countof(groups); ++index) {
             DeviceGroup *group = &groups[index];
             if ((!group->prefix || _wcsnicmp(id, group->prefix, wcslen(group->prefix))) &&
@@ -294,6 +394,11 @@ static void collect(void)
             break;
         used += count;
     }
+    if (include_details) {
+        collect_diagnostics();
+        swprintf(report + used, _countof(report) - used, L"%ls\r\n", diagnostics);
+    }
+    return TRUE;
 }
 
 static LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM param, LPARAM data)
@@ -304,21 +409,7 @@ static LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM param, LPA
         return 0;
     }
     if (message == WM_TIMER && param == 2) {
-        collect();
-        HANDLE result = CreateFileW(L"X:\\muyu-log-status", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
-            NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
-        if (result != INVALID_HANDLE_VALUE) {
-            DWORD error, length;
-            if (ReadFile(result, &error, sizeof(error), &length, NULL) && length == sizeof(error)) {
-                wchar_t title[128];
-                if (error)
-                    swprintf(title, _countof(title), L"muyu  |  Running / Present    FAT32 log error %lu", error);
-                else
-                    lstrcpyW(title, L"muyu  |  Running / Present    FAT32 log saved");
-                SetWindowTextW(window, title);
-            }
-            CloseHandle(result);
-        }
+        collect(TRUE);
         InvalidateRect(window, NULL, FALSE);
         return 0;
     }
@@ -334,8 +425,8 @@ static LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM param, LPA
             DeviceGroup *group = &groups[index];
             int column = index / 4;
             int row = index % 4;
-            RECT cell = {column * bounds.right / 3 + 8, row * bounds.bottom / 4,
-                (column + 1) * bounds.right / 3 - 4, (row + 1) * bounds.bottom / 4};
+            RECT cell = {column * bounds.right / 3 + 8, row * bounds.bottom / 5,
+                (column + 1) * bounds.right / 3 - 4, (row + 1) * bounds.bottom / 5};
             wchar_t line[128];
             swprintf(line, _countof(line), L"%-5ls %u/%u %-14.14ls", group->label,
                 group->started, group->present, group->present ? group->driver : L"-");
@@ -346,6 +437,9 @@ static LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM param, LPA
                 group->present ? RGB(174, 236, 213) : RGB(168, 182, 200));
             DrawTextW(context, line, -1, &cell, DT_NOPREFIX | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
         }
+        RECT line = {8, 4 * bounds.bottom / 5, bounds.right - 4, bounds.bottom};
+        SetTextColor(context, RGB(128, 202, 255));
+        DrawTextW(context, diagnostics, -1, &line, DT_NOPREFIX | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
         if (!wcsncmp(report, L"PnP ", 4)) {
             FillRect(context, &bounds, GetStockObject(BLACK_BRUSH));
             DrawTextW(context, report, -1, &bounds, DT_NOPREFIX);
@@ -365,19 +459,26 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR args, int show
 {
     (void)previous;
     (void)show;
-    if (!wcscmp(args, L"--wait-spi")) {
+    if (!wcscmp(args, L"--wait-spi") || !wcscmp(args, L"--wait-touch")) {
+        BOOL spi = !wcscmp(args, L"--wait-spi");
+        int result = 1;
         for (unsigned attempt = 0; attempt < 20; ++attempt) {
-            collect();
-            for (size_t index = 0; index < _countof(groups); ++index)
-                if (!wcscmp(groups[index].label, L"SPI4") && groups[index].started &&
-                    !_wcsicmp(groups[index].driver, L"qcspi"))
-                    return 0;
+            if (collect(FALSE)) {
+                for (size_t index = 0; index < _countof(groups); ++index) {
+                    DeviceGroup *group = &groups[index];
+                    if (wcscmp(group->label, spi ? L"SPI4" : L"Touch"))
+                        continue;
+                    if (group->started && !_wcsicmp(group->driver, spi ? L"qcspi" : L"nt36xxx"))
+                        return 0;
+                    result = group->present && wcscmp(group->driver, L"(none)") ? 2 : 1;
+                }
+            }
             Sleep(500);
         }
-        return 1;
+        return result;
     }
     if (!wcscmp(args, L"--report") || !wcscmp(args, L"--save-report")) {
-        collect();
+        collect(TRUE);
         fputws(report, stdout);
         return !wcscmp(args, L"--save-report") && !save_snapshot();
     }
