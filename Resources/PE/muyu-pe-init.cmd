@@ -1,10 +1,20 @@
 @echo off
 setlocal EnableExtensions EnableDelayedExpansion
 
+if "%~1"=="" (
+  if exist "%SystemRoot%\System32\muyu-devices.exe" (
+    start "" "%SystemRoot%\System32\muyu-devices.exe" --launch
+    if not errorlevel 1 goto inventory
+  )
+  start "" "%SystemRoot%\System32\mmc.exe" "%SystemRoot%\System32\devmgmt.msc"
+  start "" "%SystemRoot%\System32\mmc.exe" "%SystemRoot%\System32\diskmgmt.msc"
+)
+
+:inventory
 rem Locate the FAT32 PE volume by looking for the boot.wim that UEFI booted.
 set "LOG=X:\muyu-pe.log"
 for %%D in (C D E F G H I J K L M N O P Q R S T U V W Y Z) do (
-  if exist "%%D:\sources\boot.wim" set "LOG=%%D:\muyu-pe.log"
+  if exist "%%D:\sources\boot.wim" if exist "%%D:\muyu-boot.log" set "LOG=%%D:\muyu-pe.log"
 )
 
 if /i "%~1"=="spi" (
@@ -25,6 +35,9 @@ if not "%~1"=="" exit /b 2
 
 echo ===== muyu PE init %DATE% %TIME% =====>>"%LOG%"
 echo [1] PnP devices>>"%LOG%"
+set "REPORT=--report"
+if /i "%LOG%"=="X:\muyu-pe.log" set "REPORT=--save-report"
+"%SystemRoot%\System32\muyu-devices.exe" %REPORT% >>"%LOG%" 2>&1
 reg query "HKLM\SYSTEM\CurrentControlSet\Enum\ACPI\QCOM0497" /s /v RoleSwitchMode >>"%LOG%" 2>&1
 net start winmgmt >>"%LOG%" 2>&1
 "%SystemRoot%\System32\wbem\WMIC.exe" path Win32_PnPEntity get DeviceID,Name,Status,ConfigManagerErrorCode /format:list >>"%LOG%" 2>&1
@@ -35,10 +48,7 @@ echo [2] kernel drivers>>"%LOG%"
 echo [3] disks>>"%LOG%"
 echo list disk | diskpart >>"%LOG%" 2>&1
 
-echo [4] opening Device Manager and Disk Management>>"%LOG%"
-start "" "%SystemRoot%\System32\mmc.exe" "%SystemRoot%\System32\devmgmt.msc"
-start "" "%SystemRoot%\System32\mmc.exe" "%SystemRoot%\System32\diskmgmt.msc"
-
+if /i "%LOG%"=="X:\muyu-pe.log" "%SystemRoot%\System32\muyu-devices.exe" --save-report >>"%LOG%" 2>&1
 echo done>>"%LOG%"
 exit /b 0
 

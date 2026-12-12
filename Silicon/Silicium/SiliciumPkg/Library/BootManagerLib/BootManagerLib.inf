@@ -31,6 +31,7 @@
   DeviceBootManagerLib
   UefiRuntimeServicesTableLib
   UefiBootServicesTableLib
+  UefiLib
   SecureBootHandlerLib
   MemoryAllocationLib
   MsBootOptionsLib
@@ -42,6 +43,7 @@
 [Pcd]
   gEfiMdePkgTokenSpaceGuid.PcdPlatformBootTimeOut
   gSiliciumPkgTokenSpaceGuid.PcdForceBootManager
+  gSiliciumPkgTokenSpaceGuid.PcdLogUsbDevices
 
 [Guids]
   gSiliciumPkgTokenSpaceGuid
@@ -52,3 +54,5 @@
   gKeypadDeviceProtocolGuid
   gEfiGraphicsOutputProtocolGuid
   gEfiSimpleTextInputExProtocolGuid
+  gEfiUsb2HcProtocolGuid
+  gEfiUsbIoProtocolGuid

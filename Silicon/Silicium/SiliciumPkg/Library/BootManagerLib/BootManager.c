@@ -13,6 +13,7 @@
 #include <Library/PlatformBootManagerLib.h>
 #include <Library/UefiRuntimeServicesTableLib.h>
 #include <Library/UefiBootServicesTableLib.h>
+#include <Library/UefiLib.h>
 #include <Library/SecureBootHandlerLib.h>
 #include <Library/MemoryAllocationLib.h>
 #include <Library/MsBootOptionsLib.h>
@@ -22,6 +23,8 @@
 #include <Library/PrintLib.h>
 
 #include <Protocol/SimpleFileSystem.h>
+#include <Protocol/Usb2HostController.h>
+#include <Protocol/UsbIo.h>
 
 #include <Configuration/BootDevices.h>
 
@@ -81,6 +84,62 @@ PrintLastBootStage (
     Print (L"[Mu] Last boot stage: %s\n", Stage);
     MuBootLogWrite (Stage);
   }
+}
+
+STATIC
+VOID
+EFIAPI
+LogUsbDevices (
+  IN EFI_EVENT Event,
+  IN VOID      *Context
+  )
+{
+  EFI_HANDLE                   *Handles;
+  EFI_USB_IO_PROTOCOL          *Usb;
+  EFI_USB_INTERFACE_DESCRIPTOR Descriptor;
+  EFI_STATUS                   Status;
+  UINTN                        Controllers;
+  UINTN                        Interfaces;
+  UINTN                        Hubs;
+  UINTN                        Hid;
+  UINTN                        Storage;
+  UINTN                        Index;
+  CHAR16                       Message[128];
+
+  Status = gBS->LocateHandleBuffer (ByProtocol, &gEfiUsb2HcProtocolGuid, NULL, &Controllers, &Handles);
+  if (EFI_ERROR (Status)) {
+    Controllers = 0;
+  } else {
+    FreePool (Handles);
+  }
+
+  Hubs    = 0;
+  Hid     = 0;
+  Storage = 0;
+  Status  = gBS->LocateHandleBuffer (ByProtocol, &gEfiUsbIoProtocolGuid, NULL, &Interfaces, &Handles);
+  if (EFI_ERROR (Status)) {
+    Interfaces = 0;
+  } else {
+    for (Index = 0; Index < Interfaces; Index++) {
+      Status = gBS->HandleProtocol (Handles[Index], &gEfiUsbIoProtocolGuid, (VOID **)&Usb);
+      if (EFI_ERROR (Status) || EFI_ERROR (Usb->UsbGetInterfaceDescriptor (Usb, &Descriptor))) {
+        continue;
+      }
+
+      Hubs    += (Descriptor.InterfaceClass == 0x09);
+      Hid     += (Descriptor.InterfaceClass == 0x03);
+      Storage += (Descriptor.InterfaceClass == 0x08);
+    }
+
+    FreePool (Handles);
+  }
+
+  UnicodeSPrint (
+    Message, sizeof (Message), L"USB %s HC=%u IF=%u Hub=%u HID=%u Storage=%u",
+    (Event == NULL) ? L"Menu" : L"Ready", Controllers, Interfaces, Hubs, Hid, Storage
+    );
+  MuBootLogWrite (Message);
+  DEBUG ((DEBUG_INFO, "[Mu] %s\n", Message));
 }
 
 STATIC
@@ -295,6 +354,7 @@ PlatformBootManagerAfterConsole ()
 {
   EFI_STATUS                    Status      = EFI_SUCCESS;
   EFI_GRAPHICS_OUTPUT_PROTOCOL *GopProtocol = NULL;
+  EFI_EVENT                     UsbReadyEvent;
 
   Print (L"[Mu] AfterConsole entry\n");
 
@@ -316,6 +376,13 @@ PlatformBootManagerAfterConsole ()
   // Print after the logo so the text is not erased by the logo drawing.
   PrintLastBootStage ();
   SetBootStage (L"BootManagerAfterConsole");
+  if (FixedPcdGetBool (PcdLogUsbDevices)) {
+    LogUsbDevices (NULL, NULL);
+    Status = EfiCreateEventReadyToBootEx (TPL_CALLBACK, LogUsbDevices, NULL, &UsbReadyEvent);
+    if (EFI_ERROR (Status)) {
+      DEBUG ((DEBUG_WARN, "[Mu] USB ReadyToBoot event failed: %r\n", Status));
+    }
+  }
 
   // Register Key Callback
   Status = RegisterKeyCallback ((EFI_DEVICE_PATH_PROTOCOL *)&KeypadDevicePath);

@@ -3,15 +3,39 @@
 This directory contains the files that are injected into `sources/boot.wim`
 for the Xiaomi Pad 7 Pro (`muyu`).
 
-- `muyu-pe-init.cmd` is copied to `Windows/System32` and started from
-  `Windows/System32/PECMD.INI` after the Explorer shell is up.
-- The overlay copies `Drivers/` to `X:\Drivers`. The startup script logs
-  the device and disk inventory and opens Device Manager and Disk Management.
-  Driver loading is explicit so a driver failure can be traced to one package.
-- Driver and device state is written to `muyu-pe.log` in the root of the FAT32
-  PE partition, next to `muyu-boot.log`.
+Build the native ARM64 launcher with Zig and patch the custom PECMD image
+from the repository root. Use a separate output file for each build.
 
-Use `tools/pe_patch.py` to apply the overlay to a copy of `boot.wim`.
+```powershell
+.\tools\build_muyu_devices.ps1 -Zig zig -CheckHost
+python tools/pe_patch.py --wim C:\WinPE\boot.wim --out pe-work\boot-muyu.wim --work pe-work\overlay
+.\wimlib\wimlib-imagex.exe verify pe-work\boot-muyu.wim
+```
+
+`-CheckHost` builds an x64 copy and checks read-only device enumeration.
+The patcher moves an existing startup entry to immediately after `winpeshl.exe`
+returns from `wpeinit`. With no such entry point it uses the Explorer shell
+line. The Microsoft diagnostic image has no PECMD and stays separate.
+
+`muyu-pe-init.cmd` starts `muyu-devices.exe --launch` before any drive scan,
+WMI queries or DiskPart commands. Both MMC processes launch in parallel.
+Device Manager occupies the left half and Disk Management the right.
+The strip underneath shows started and present devices, the service name
+or a Device Manager problem code and NTSTATUS. It refreshes every three
+seconds. The launcher tracks its own MMC processes for up to one minute
+and adjusts the layout when the desktop work area changes.
+
+The full inventory goes to `muyu-pe.log` on the PE volume when it has a
+drive letter. Otherwise the script keeps the inventory on `X:` and tries to
+append PnP snapshots to a FAT32 volume containing both `muyu-boot.log` and
+`sources\boot.wim`. Without a working storage driver the on-screen strip
+is the available record. `muyu-devices.exe --report` prints one snapshot.
+
+The overlay restores missing `storufs.sys` and `ufxsynopsys.sys` from the
+matching ARM64 packages in the input WIM's DriverStore. It leaves existing
+copies in place and requires a unique source for each missing file.
+Additional packages in `Drivers/` are staged under `X:\Drivers` for explicit
+testing.
 
 ## Boot driver matching
 
@@ -54,7 +78,16 @@ The PE should already contain the ARM64 URS, UFX and xHCI drivers. Check
 `muyu-pe.log` for the role setting, URS child devices and the connected USB
 device. Test USB 2.0 and SuperSpeed separately.
 
-Automatic USB-C role switching remains experimental. The Android DTS connects
+The muyu firmware enables the vendor Type-C attach handler for both data
+roles and keeps dual-role detection active across reconnects. Rebuild the
+driver from its original binary with `python Binaries/muyu/make_usb_config.py`.
+The firmware writes `USB Menu` and `USB Ready` to `muyu-boot.log` before
+entering the menu and at ReadyToBoot. `HC` counts host controllers and
+`IF` counts interfaces. Hub, HID and storage counts are per interface.
+To test a hotplug, swap the PC cable for a hub with a keyboard at the menu,
+then boot PE and compare those entries with the on-screen device state.
+
+Windows USB-C role switching remains experimental. The Android DTS connects
 the USB controller to UCSI over PMIC GLINK. The `zeroHYH/muyu-mainline`
 board DTS describes a dual-role connector and configures the DWC3 controller
 for host operation. A compatible Windows connector driver and role-change

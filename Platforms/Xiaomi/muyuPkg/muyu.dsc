@@ -69,6 +69,7 @@
   gQcomPkgTokenSpaceGuid.PcdPlatformType|"LA"
   gQcomPkgTokenSpaceGuid.PcdSkipSdCardInit|TRUE
   gSiliciumPkgTokenSpaceGuid.PcdForceBootManager|TRUE
+  gSiliciumPkgTokenSpaceGuid.PcdLogUsbDevices|TRUE
 
 [LibraryClasses]
   #

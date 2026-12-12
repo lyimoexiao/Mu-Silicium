@@ -49,6 +49,7 @@
   # Boot Manager
   #
   gSiliciumPkgTokenSpaceGuid.PcdForceBootManager|FALSE|BOOLEAN|0x0000A600
+  gSiliciumPkgTokenSpaceGuid.PcdLogUsbDevices|FALSE|BOOLEAN|0x0000A601
 
   #
   # SMBIOS

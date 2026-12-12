@@ -2,7 +2,7 @@
 """Inject the muyu PE overlay into a WinPE boot.wim.
 
 The overlay adds:
-  * Windows/System32/muyu-pe-init.cmd
+  * Windows/System32/muyu-pe-init.cmd and muyu-devices.exe
   * a call to that script from Windows/System32/PECMD.INI
   * X:\\Drivers with the Qualcomm WOA driver packages
 
@@ -12,6 +12,7 @@ The input WIM is never modified in place unless --in-place is given.
 from __future__ import annotations
 
 import argparse
+import re
 import shutil
 import stat
 import subprocess
@@ -23,7 +24,8 @@ REPO = Path(__file__).resolve().parents[1]
 WIMLIB = REPO / "wimlib" / "wimlib-imagex.exe"
 PECMD_PATH = "Windows/System32/PECMD.INI"
 INIT_NAME = "muyu-pe-init.cmd"
-INIT_MARKER = "muyu-pe-init.cmd"
+MONITOR = "muyu-devices.exe"
+START_COMMAND = r"EXEC -hide %^SystemRoot%\System32\muyu-pe-init.cmd"
 
 
 def run(args: list[str], **kwargs) -> subprocess.CompletedProcess:
@@ -32,21 +34,55 @@ def run(args: list[str], **kwargs) -> subprocess.CompletedProcess:
 
 
 def patch_pecmd(text: str) -> str:
-    if INIT_MARKER in text:
-        return text
+    lines = [
+        line for line in text.splitlines(keepends=True)
+        if line.strip().casefold() not in {
+            START_COMMAND.casefold(), "// muyu: install bundled drivers and open the management consoles"
+        }
+    ]
+    for anchor in (r"exec -wait %^systemroot%\system32\winpeshl.exe", r"shel %systemroot%\explorer.exe"):
+        for index, line in enumerate(lines):
+            if " ".join(line.casefold().split()) == anchor:
+                if not line.endswith("\n"):
+                    lines[index] += "\r\n"
+                if anchor.startswith("exec") and any(
+                    item.strip().casefold().startswith("logo ") for item in lines[:index]
+                ):
+                    for position in range(index + 1, len(lines)):
+                        if lines[position].strip().casefold() == "logo":
+                            lines.insert(index + 1, lines.pop(position))
+                            index += 1
+                            break
+                lines.insert(index + 1, START_COMMAND + "\r\n")
+                return "".join(lines)
+    raise RuntimeError("could not locate winpeshl or Explorer startup in PECMD.INI")
 
-    lines = text.splitlines(keepends=True)
-    for index, line in enumerate(lines):
-        if line.strip().lower() == "shel %systemroot%\\explorer.exe":
-            insert = (
-                "\r\n"
-                "// muyu: install bundled drivers and open the management consoles\r\n"
-                "EXEC -hide %^SystemRoot%\\System32\\muyu-pe-init.cmd\r\n"
-            )
-            lines.insert(index + 1, insert)
-            return "".join(lines)
 
-    raise RuntimeError("could not find the Explorer SHEL line in PECMD.INI")
+def system_files(wim: Path) -> dict[str, str]:
+    result = subprocess.run(
+        [str(WIMLIB), "dir", str(wim), "1", "--path=Windows/System32"],
+        check=True, capture_output=True, encoding="utf-8", errors="replace"
+    )
+    paths = [line.strip().replace("\\", "/").lstrip("/") for line in result.stdout.splitlines()]
+    return {path.casefold(): path for path in paths}
+
+
+def restore_drivers(wim: Path, stage: Path) -> list[Path]:
+    files = system_files(wim)
+    restored = []
+    for name in ("storufs", "ufxsynopsys"):
+        if f"windows/system32/drivers/{name}.sys" in files:
+            continue
+        pattern = rf"windows/system32/driverstore/filerepository/{name}\.inf_arm64_[0-9a-f]+/{name}\.sys"
+        sources = [original for path, original in files.items() if re.fullmatch(pattern, path)]
+        if len(sources) != 1:
+            raise RuntimeError(f"expected one ARM64 DriverStore source for {name}, found {sources}")
+        drivers = stage / "Windows" / "System32" / "drivers"
+        drivers.mkdir(exist_ok=True)
+        run([str(WIMLIB), "extract", str(wim), "1", sources[0],
+             f"--dest-dir={drivers}", "--no-acls", "--no-attributes"])
+        restored.append(drivers / f"{name}.sys")
+    return restored
 
 
 def main() -> int:
@@ -76,12 +112,20 @@ def main() -> int:
         help="PE init script",
     )
     parser.add_argument("--work", type=Path, default=REPO / "pe-work")
+    parser.add_argument("--monitor", type=Path, default=REPO / "pe-work" / MONITOR)
     args = parser.parse_args()
 
     if not WIMLIB.is_file():
         raise SystemExit(f"wimlib-imagex not found at {WIMLIB}")
     if not args.wim.is_file():
         raise SystemExit(f"WIM not found: {args.wim}")
+    if not args.monitor.is_file():
+        raise SystemExit("Build the ARM64 monitor with tools/build_muyu_devices.ps1 first")
+    with args.monitor.open("rb") as monitor:
+        monitor.seek(60)
+        monitor.seek(int.from_bytes(monitor.read(4), "little"))
+        if monitor.read(6) != b"PE\0\0\x64\xaa":
+            raise SystemExit(f"Expected an ARM64 executable: {args.monitor}")
 
     out = args.wim if args.in_place else args.out
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -114,13 +158,16 @@ def main() -> int:
     )
 
     pecmd = extract / "PECMD.INI"
-    text = pecmd.read_text(encoding="utf-16")
+    text = pecmd.read_bytes().decode("utf-16")
     patched = patch_pecmd(text)
     target_pecmd = stage / "Windows" / "System32" / "PECMD.INI"
     target_pecmd.parent.mkdir(parents=True)
     target_pecmd.write_text(patched, encoding="utf-16", newline="")
 
-    shutil.copy2(args.init, stage / "Windows" / "System32" / INIT_NAME)
+    system = target_pecmd.parent
+    (system / INIT_NAME).write_text(args.init.read_text(encoding="ascii"), encoding="ascii", newline="\r\n")
+    shutil.copy2(args.monitor, system / MONITOR)
+    additions = [target_pecmd, system / INIT_NAME, system / MONITOR, *restore_drivers(out, stage)]
     have_drivers = args.drivers.is_dir() and any(args.drivers.iterdir())
     if have_drivers:
         shutil.copytree(args.drivers, stage / "Drivers")
@@ -129,13 +176,11 @@ def main() -> int:
 
     commands = args.work / "wimlib-commands.txt"
     add_commands = [
-        f'add "{target_pecmd}" "\\{PECMD_PATH}"',
-        f'add "{stage / "Windows" / "System32" / INIT_NAME}" '
-        f'"\\Windows\\System32\\{INIT_NAME}"',
+        f'add "{path}" "\\{path.relative_to(stage)}"' for path in additions
     ]
     if have_drivers:
         add_commands.append(f'add "{stage / "Drivers"}" "\\Drivers"')
-    commands.write_text("\r\n".join(add_commands) + "\r\n", encoding="utf-8")
+    commands.write_text("\n".join(add_commands) + "\n", encoding="utf-8")
 
     with commands.open("rb") as command_file:
         run(
@@ -143,20 +188,10 @@ def main() -> int:
             stdin=command_file,
         )
 
-    listing = subprocess.run(
-        [
-            str(WIMLIB),
-            "dir",
-            str(out),
-            "1",
-            "--path=Windows/System32",
-        ],
-        check=True,
-        capture_output=True,
-        text=True,
-    ).stdout
-    if INIT_NAME not in listing:
-        raise SystemExit("verification failed: init script is missing from the WIM")
+    listing = system_files(out)
+    for path in additions:
+        if path.relative_to(stage).as_posix().casefold() not in listing:
+            raise SystemExit(f"verification failed: missing {path.name}")
 
     print(f"patched WIM: {out}")
     print("verify with:")
