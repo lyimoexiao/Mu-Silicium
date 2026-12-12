@@ -40,7 +40,7 @@ echo ===== muyu PE init %DATE% %TIME% =====>>"%LOG%"
 echo [1] PnP devices>>"%LOG%"
 set "REPORT=--report"
 if /i "%LOG%"=="X:\muyu-pe.log" set "REPORT=--save-report"
-"%SystemRoot%\System32\muyu-devices.exe" %REPORT% >>"%LOG%" 2>&1
+>>"%LOG%" 2>&1 "%SystemRoot%\System32\muyu-devices.exe" %REPORT%
 reg query "HKLM\SYSTEM\CurrentControlSet\Enum\ACPI\QCOM0497" /s /v RoleSwitchMode >>"%LOG%" 2>&1
 net start winmgmt >>"%LOG%" 2>&1
 "%SystemRoot%\System32\wbem\WMIC.exe" path Win32_PnPEntity get DeviceID,Name,Status,ConfigManagerErrorCode /format:list >>"%LOG%" 2>&1
@@ -51,7 +51,7 @@ echo [2] kernel drivers>>"%LOG%"
 echo [3] disks>>"%LOG%"
 echo list disk | diskpart >>"%LOG%" 2>&1
 
-"%SystemRoot%\System32\muyu-devices.exe" --save-report >>"X:\muyu-final.log" 2>&1
+>>"X:\muyu-final.log" 2>&1 "%SystemRoot%\System32\muyu-devices.exe" --save-report
 echo done>>"%LOG%"
 exit /b 0
 
@@ -65,7 +65,7 @@ if errorlevel 1 (
 ) else (
   call :bind touch nt36xxx
 )
-"%SystemRoot%\System32\muyu-devices.exe" --save-report >nul
+>nul "%SystemRoot%\System32\muyu-devices.exe" --save-report
 exit /b 0
 
 :bind

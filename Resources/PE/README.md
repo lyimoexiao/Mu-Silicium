@@ -129,9 +129,9 @@ For manual loading, run `muyu-pe-init.cmd spi` to test the SPI driver.
 Run `muyu-pe-init.cmd touch` to load the SPI and touch drivers.
 The log records when each `drvload` call starts and returns.
 
-## THP3 SPI4 FIFO test
+## THP4 SPI4 FIFO test
 
-THP3 replaces the 8280 SPI package in a separate ARM64 PE. The `muyuspi`
+THP4 replaces the 8280 SPI package in a separate ARM64 PE. The `muyuspi`
 KMDF driver checks `ACPI\QCOM060E` memory resources against the muyu SPI4
 range `0x00A90000` through `0x00A93FFF`. It uses the Cliffs clock votes,
 GPIOs 16–19, an existing GENI SPI image and 32-bit FIFO words. The only
@@ -139,9 +139,17 @@ supported target is chip select 0, mode 0, 8 bits, 19.2 MHz. The test uses
 synchronous transfers and polling. It does not set up DMA, change SMMU
 entries, program flash or require a Windows GPIO interrupt driver.
 
-Build with LLVM, Zig, SDK and WDK 10.0.26100.0. `$wdk` points to the
+THP3 reported Code 39 with `C0000018` before recording the first hardware
+step. Both ARM64 packages had two `.data` sections with different memory
+attributes. THP4 places constant WDF context descriptions in `.rdata`,
+uses the Microsoft linker with the Windows 10 native subsystem and checks
+for link warnings. A hardware test is needed to establish the cause.
+
+Build with LLVM, Visual Studio C++ tools, Zig, SDK and WDK 10.0.26100.0.
+`$wdk` points to the
 directory containing `Include`, `Lib` and `bin`. `$llvm` contains
-`clang-cl.exe` and `lld-link.exe`. `$thumbprint` identifies the signing
+`clang-cl.exe`. Both driver builds locate Microsoft `link.exe` through
+`vswhere` or accept `-Linker` with its full path. `$thumbprint` identifies the signing
 certificate for the isolated PE. The build checks the two MIT hardware
 helper files against the pinned revision and includes their license.
 
@@ -149,21 +157,29 @@ helper files against the pinned revision and includes their license.
 git clone https://github.com/MuxYang/uke-woa-repository.git pe-work/uke-ref
 git -C pe-work/uke-ref checkout --detach 7051f4a6b0376fd01fc9b2f9d90ec65c7d826060
 .\tools\build_muyu_spi.ps1 -LlvmBin $llvm -Wdk $wdk -Reference pe-work/uke-ref `
-    -OutDir pe-work/thp3 -SignThumbprint $thumbprint
-.\tools\build_muyu_devices.ps1 -Zig zig -OutDir pe-work/thp3 -CheckHost
-python tools/pe_patch.py --wim C:\WinPE\boot.wim --out pe-work/thp3/muyu-thp3.wim `
-    --work pe-work/thp3/overlay --monitor pe-work/thp3/muyu-devices.exe `
-    --touch-test --fifo-test pe-work/thp3/muyuspi
+    -OutDir pe-work/thp4 -SignThumbprint $thumbprint
+.\tools\build_muyu_touch.ps1 -LlvmBin $llvm -Wdk $wdk -Firmware $firmware `
+    -OutDir pe-work/thp4/drivers/nt36xxx -SignThumbprint $thumbprint
+.\tools\build_muyu_devices.ps1 -Zig zig -OutDir pe-work/thp4 -CheckHost
+python tools/pe_patch.py --wim C:\WinPE\boot.wim --out pe-work/thp4/muyu-thp4.wim `
+    --work pe-work/thp4/overlay --monitor pe-work/thp4/muyu-devices.exe `
+    --drivers pe-work/thp4/drivers --touch-test --fifo-test pe-work/thp4/muyuspi
 ```
 
-Use a clean PECMD image with the test certificate installed and the signed
-touch package under `Resources/PE/Drivers/nt36xxx`. Use the DISM procedure
-above on the THP3 copy with `pe-work/thp3/muyuspi/muyuspi.inf` and
-`Resources/PE/Drivers/nt36xxx/nt36xxx.inf`. If starting from a copy of
-THP2, identify and remove `qcspi8280.inf` by its published OEM name in
-that copy first. The patcher updates the `X:\Drivers` fallback packages
+Use a clean PECMD image with the test certificate installed. Set `$firmware`
+to the Tianma firmware path. Use the DISM procedure above on the THP4 copy
+with `pe-work/thp4/muyuspi/muyuspi.inf` and
+`pe-work/thp4/drivers/nt36xxx/nt36xxx.inf`. If starting from a copy of
+a previous test, identify and remove both older SPI and touch packages
+by their published OEM names in that copy first.
+The patcher updates the `X:\Drivers` fallback packages
 and System32 markers. Only DISM changes the offline DriverStore.
 Verify the final WIM and use a separate one-time test-signing entry.
+
+`Load` tracks startup before the first hardware access. Zero means no
+entry was recorded. Values 1 through 5 indicate entry into `DriverEntry`,
+successful `WdfDriverCreate`, entry into `AddController`, successful
+`WdfDeviceCreate` and successful `SpbDeviceInitialize`, respectively.
 
 The last row reports the furthest `Step` reached in the current power
 cycle. `Rev` is the low 16 bits of the GENI firmware revision. `Err` is

@@ -4,10 +4,15 @@ param(
     [Parameter(Mandatory)][string]$Reference,
     [string]$Sdk = "${env:ProgramFiles(x86)}\Windows Kits\10",
     [string]$SignThumbprint,
-    [string]$OutDir
+    [string]$OutDir,
+    [string]$Linker
 )
 
 $ErrorActionPreference = 'Stop'
+. "$PSScriptRoot\muyu_kmdf.ps1"
+$toolchain = Get-MuyuKmdfToolchain -Linker $Linker
+$compileFlags = $toolchain.Compile
+$linkFlags = $toolchain.Link
 $repo = Split-Path -Parent $PSScriptRoot
 if (!$OutDir) { $OutDir = Join-Path $repo 'pe-work\muyu-spi' }
 $output = (New-Item -ItemType Directory -Force -Path $OutDir).FullName
@@ -40,12 +45,11 @@ $objects = foreach ($unit in "$source\muyuspi.c","$helpers\uke_qup_spi_hw.c") {
         /DKMDF_VERSION_MAJOR=1 /DKMDF_VERSION_MINOR=33 /DKMDF_MINIMUM_VERSION_REQUIRED=33 `
         "/I$helpers" "/imsvc$headers" "/imsvc$headers\crt" "/imsvc$headers\spb\1.1" `
         "/imsvc$wdkRoot\Include\wdf\kmdf\1.33" "/imsvc$Sdk\Include\$kit\shared" `
-        -Wno-invalid-token-paste "/Fo$object" $unit | Out-Host
+        @compileFlags -Wno-invalid-token-paste "/Fo$object" $unit | Out-Host
     if ($LASTEXITCODE) { throw "Failed to compile $unit" }
     $object
 }
-& "$compiler\lld-link.exe" /machine:arm64 /driver /subsystem:native /entry:FxDriverEntry `
-    /nodefaultlib /opt:ref "/out:$package\muyuspi.sys" @objects `
+& $toolchain.Linker @linkFlags "/out:$package\muyuspi.sys" @objects `
     "$framework\wdfdriverentry.lib" "$framework\wdfldr.lib" "$libs\spb\1.1\spbcxstubs.lib" `
     "$libs\ntoskrnl.lib" "$libs\hal.lib" "$libs\bufferoverflowfastfailk.lib"
 if ($LASTEXITCODE) { throw 'SPI link failed' }

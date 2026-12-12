@@ -4,10 +4,16 @@ param(
     [string]$Sdk = "${env:ProgramFiles(x86)}\Windows Kits\10",
     [string]$Firmware,
     [string]$Source,
-    [string]$OutDir
+    [string]$OutDir,
+    [string]$Linker,
+    [string]$SignThumbprint
 )
 
 $ErrorActionPreference = 'Stop'
+. "$PSScriptRoot\muyu_kmdf.ps1"
+$toolchain = Get-MuyuKmdfToolchain -Linker $Linker
+$compileFlags = $toolchain.Compile
+$linkFlags = $toolchain.Link
 $repo = Split-Path -Parent $PSScriptRoot
 if (!$Source) { $Source = Join-Path $repo 'drivers\muyu-touch' }
 $source = (Resolve-Path -LiteralPath $Source).Path
@@ -44,13 +50,12 @@ $objects = foreach ($file in Get-ChildItem -LiteralPath "$source\src" -Filter '*
         /D_WINNT_ /D_SAMPLE_DESCRIPTOR_ /D_ARM64_ /DMUYU_THP -Wno-invalid-token-paste `
         "/I$source\src" "/I$source\Include" "/I$traceDir" "/I$headers\km" "/I$headers\km\crt" `
         "/I$Sdk\Include\$kitVersion\shared" "/I$Wdk\Include\wdf\kmdf\$kmdfVersion" `
-        "/Fo$object" $file.FullName | Out-Host
+        @compileFlags "/Fo$object" $file.FullName | Out-Host
     if ($LASTEXITCODE) { throw "Compilation failed for $($file.Name)" }
     $object
 }
 
-& "$LlvmBin\lld-link.exe" /machine:arm64 /driver /subsystem:native /entry:FxDriverEntry `
-    /nodefaultlib "/out:$package\nt36xxx.sys" @objects "$kmdfLib\wdfdriverentry.lib" "$kmdfLib\wdfldr.lib" `
+& $toolchain.Linker @linkFlags "/out:$package\nt36xxx.sys" @objects "$kmdfLib\wdfdriverentry.lib" "$kmdfLib\wdfldr.lib" `
     "$kernelLib\ntoskrnl.lib" "$kernelLib\hal.lib" "$kernelLib\hidclass.lib" "$kernelLib\bufferoverflowfastfailk.lib"
 if ($LASTEXITCODE) { throw 'Driver link failed' }
 
@@ -59,5 +64,13 @@ Copy-Item -LiteralPath $Firmware -Destination "$package\$firmwareName"
 & "$Wdk\bin\$kitVersion\x64\stampinf.exe" -f "$package\nt36xxx.inf" -a arm64 -k $kmdfVersion
 if ($LASTEXITCODE) { throw 'StampInf failed' }
 
+if ($SignThumbprint) {
+    & "$sdkBin\x64\signtool.exe" sign /fd SHA256 /sha1 $SignThumbprint "$package\nt36xxx.sys"
+    if ($LASTEXITCODE) { throw 'Touch binary signing failed' }
+}
 & "$Wdk\bin\$kitVersion\x86\Inf2Cat.exe" "/driver:$package" /os:10_GE_ARM64
 if ($LASTEXITCODE) { throw 'Inf2Cat failed' }
+if ($SignThumbprint) {
+    & "$sdkBin\x64\signtool.exe" sign /fd SHA256 /sha1 $SignThumbprint "$package\nt36xxx.cat"
+    if ($LASTEXITCODE) { throw 'Touch catalog signing failed' }
+}

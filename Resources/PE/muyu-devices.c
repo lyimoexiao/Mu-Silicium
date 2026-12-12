@@ -345,8 +345,9 @@ static void collect_diagnostics(void)
     BOOL test = GetFileAttributesW(L"X:\\Windows\\System32\\muyu-touch-test") != INVALID_FILE_ATTRIBUTES;
     if (fifo_test()) {
         swprintf(diagnostics, _countof(diagnostics),
-            L"THP3 SPI=%ls Step=%lu Rev=%04lX Err=%08lX Touch=%ls Ports=%ls FAT32=%ls",
-            spi, spi_value(L"Stage"), spi_value(L"Revision") & 0xffff, spi_value(L"Error"), touch, ports, log);
+            L"THP4 SPI=%ls Load=%lu Step=%lu Rev=%04lX Err=%08lX Touch=%ls Ports=%ls FAT32=%ls",
+            spi, spi_value(L"Load"), spi_value(L"Stage"), spi_value(L"Revision") & 0xffff,
+            spi_value(L"Error"), touch, ports, log);
         return;
     }
     swprintf(diagnostics, _countof(diagnostics), L"%ls   SPI=%ls   Touch=%ls   Ports=%ls   FAT32=%ls",
@@ -489,6 +490,9 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR args, int show
 {
     (void)previous;
     (void)show;
+    size_t length = wcslen(args);
+    while (length && (args[length - 1] == L' ' || args[length - 1] == L'\t'))
+        args[--length] = 0;
     if (!wcscmp(args, L"--wait-spi") || !wcscmp(args, L"--wait-touch")) {
         BOOL spi = !wcscmp(args, L"--wait-spi");
         const wchar_t *service = spi ? (fifo_test() ? L"muyuspi" : L"qcspi") : L"nt36xxx";
@@ -509,6 +513,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR args, int show
         return result;
     }
     if (!wcscmp(args, L"--report") || !wcscmp(args, L"--save-report")) {
+        if (!wcscmp(args, L"--save-report"))
+            log_status(ERROR_IO_PENDING);
         collect(TRUE);
         BOOL failed = !wcscmp(args, L"--save-report") && !save_snapshot();
         fputws(report, stdout);

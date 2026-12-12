@@ -452,9 +452,12 @@ static NTSTATUS AddController(WDFDRIVER driver, PWDFDEVICE_INIT init)
     WDF_OBJECT_ATTRIBUTES attributes;
     SPB_CONTROLLER_CONFIG config;
     UNREFERENCED_PARAMETER(driver);
+    record(L"Load", 3);
     NTSTATUS status = SpbDeviceInitConfig(init);
-    if (!NT_SUCCESS(status))
+    if (!NT_SUCCESS(status)) {
+        record(L"Error", status);
         return status;
+    }
     WDF_PNPPOWER_EVENT_CALLBACKS_INIT(&callbacks);
     callbacks.EvtDevicePrepareHardware = PrepareHardware;
     callbacks.EvtDeviceD0Entry = EnterD0;
@@ -463,8 +466,11 @@ static NTSTATUS AddController(WDFDRIVER driver, PWDFDEVICE_INIT init)
     WDF_OBJECT_ATTRIBUTES_INIT_CONTEXT_TYPE(&attributes, MUYU_SPI);
     attributes.ExecutionLevel = WdfExecutionLevelPassive;
     status = WdfDeviceCreate(&init, &attributes, &device);
-    if (!NT_SUCCESS(status))
+    if (!NT_SUCCESS(status)) {
+        record(L"Error", status);
         return status;
+    }
+    record(L"Load", 4);
     SPB_CONTROLLER_CONFIG_INIT(&config);
     config.ControllerDispatchType = WdfIoQueueDispatchSequential;
     config.PowerManaged = WdfTrue;
@@ -472,12 +478,28 @@ static NTSTATUS AddController(WDFDRIVER driver, PWDFDEVICE_INIT init)
     config.EvtSpbIoRead = ReadTarget;
     config.EvtSpbIoWrite = WriteTarget;
     config.EvtSpbIoSequence = SequenceTarget;
-    return SpbDeviceInitialize(device, &config);
+    status = SpbDeviceInitialize(device, &config);
+    if (NT_SUCCESS(status))
+        record(L"Load", 5);
+    else
+        record(L"Error", status);
+    return status;
 }
 
 NTSTATUS DriverEntry(PDRIVER_OBJECT driver, PUNICODE_STRING path)
 {
     WDF_DRIVER_CONFIG config;
+    HANDLE key = NULL;
+    UNICODE_STRING field;
+    ULONG phase = 1;
+    if (NT_SUCCESS(IoOpenDriverRegistryKey(driver, DriverRegKeyParameters, KEY_SET_VALUE, 0, &key))) {
+        RtlInitUnicodeString(&field, L"Load");
+        ZwSetValueKey(key, &field, 0, REG_DWORD, &phase, sizeof(phase));
+        ZwClose(key);
+    }
     WDF_DRIVER_CONFIG_INIT(&config, AddController);
-    return WdfDriverCreate(driver, path, WDF_NO_OBJECT_ATTRIBUTES, &config, WDF_NO_HANDLE);
+    NTSTATUS status = WdfDriverCreate(driver, path, WDF_NO_OBJECT_ATTRIBUTES, &config, WDF_NO_HANDLE);
+    if (NT_SUCCESS(status))
+        record(L"Load", 2);
+    return status;
 }

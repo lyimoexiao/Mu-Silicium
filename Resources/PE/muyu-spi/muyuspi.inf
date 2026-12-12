@@ -3,7 +3,7 @@ Signature = "$WINDOWS NT$"
 Class = System
 ClassGuid = {4D36E97D-E325-11CE-BFC1-08002BE10318}
 Provider = %Provider%
-DriverVer = 12/12/2026,1.0.0.1
+DriverVer = 12/12/2026,1.0.0.2
 CatalogFile = muyuspi.cat
 PnpLockdown = 1
 
@@ -42,6 +42,7 @@ AddReg = Telemetry
 
 [Telemetry]
 HKR,Parameters,Stage,0x00010001,0
+HKR,Parameters,Load,0x00010001,0
 
 [Spi.NT.Wdf]
 KmdfService = muyuspi, Framework
