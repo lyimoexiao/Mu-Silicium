@@ -292,6 +292,15 @@ RequestUsbDualRole (
   if (EFI_ERROR (Status)) {
     return;
   }
+  if (FixedPcdGet32 (PcdUsbAdspPilInfo) != 0 && UsbPortIsIdle ()) {
+    Status = StartUsbAdsp ();
+    UnicodeSPrint (Message, sizeof (Message), L"UCSI ADSP PIL=%r", Status);
+    MuBootLogWrite (Message);
+  }
+  if (!UsbPortIsIdle ()) {
+    MuBootLogWrite (L"UCSI skipped: port changed");
+    return;
+  }
   MuBootLogWrite (L"UCSI loading GLINK");
   Status = StartGlink ();
   UnicodeSPrint (Message, sizeof (Message), L"UCSI GLINK=%r", Status);

@@ -14,6 +14,7 @@
 
 [Sources]
   BootManager.c
+  UsbAdsp.c
   UsbUcsi.c
   KeyCallback.c
 
@@ -27,6 +28,8 @@
   SiliciumPkg/SiliciumPkg.dec
 
 [LibraryClasses]
+  BaseLib
+  BaseMemoryLib
   PcdLib
   DebugLib
   AcpiTableUpdateLib
@@ -51,6 +54,7 @@
   gSiliciumPkgTokenSpaceGuid.PcdUseUsbTypeCPartner
   gSiliciumPkgTokenSpaceGuid.PcdUsbSpmiArbiterBase
   gSiliciumPkgTokenSpaceGuid.PcdUsbGlinkInterrupt
+  gSiliciumPkgTokenSpaceGuid.PcdUsbAdspPilInfo
 
 [Guids]
   gSiliciumPkgTokenSpaceGuid
@@ -64,3 +68,6 @@
   gEfiUsb2HcProtocolGuid
   gEfiUsbIoProtocolGuid
   gHardwareInterruptProtocolGuid
+  gEfiPartitionInfoProtocolGuid
+  gEfiSimpleFileSystemProtocolGuid
+  gEfiBlockIoProtocolGuid

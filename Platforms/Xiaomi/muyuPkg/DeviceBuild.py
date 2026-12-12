@@ -35,10 +35,38 @@ def prepare_pmic_glink(workspace: Path):
         compare = 0x71000108 | ((poll_limit - 1) << 10)
         image[offset:offset + 4] = compare.to_bytes(4, "little")
 
+    link_register, link_wait, channel_open, channel_wait = 6, 16, 14, 18
+    for offset, status in ((0x2304, link_register), (0x23D0, link_wait),
+                           (0x20E0, channel_open), (0x2194, channel_wait)):
+        if image[offset:offset + 8] != bytes.fromhex("01000014e80f41b2"):
+            raise ValueError(f"Unexpected GLINK error path at {offset:#x}")
+        image[offset:offset + 4] = (0x52800008 | (status << 5)).to_bytes(4, "little")
+        image[offset + 4:offset + 8] = (0xF2F00008).to_bytes(4, "little")
+
     output = workspace / "Build/muyuPkg/PmicGlinkDxe.efi"
     output.parent.mkdir(parents=True, exist_ok=True)
     if not output.exists() or output.read_bytes() != image:
         output.write_bytes(image)
+
+
+def prepare_adsp_pil(workspace: Path):
+    source = workspace / "Binaries/muyu/RawFiles/uefipil.cfg"
+    config = source.read_bytes().replace(b"\r\n", b"\n")
+    if sha256(config).hexdigest() != "af99e1fe3f03a2ab251b9340ad9404add8b3e6b0d9a92487f4b6c0b531584161":
+        raise ValueError("Unexpected muyu PIL memory or partition configuration")
+    for name in (b"FULL_ADSP_DTB", b"FULL_ADSP"):
+        start = config.index(b"[" + name + b"]\n")
+        end = config.index(b"\n\n", start)
+        section = config[start:end]
+        guid = b'PartiGuid = "EBD0A0A2 B9E5 4433 87C0 68B6B72699C7"'
+        if section.count(guid) != 1:
+            raise ValueError(f"Unexpected partition selector for {name!r}")
+        config = config[:start] + section.replace(guid, b"PartiLabel = modem_a") + config[end:]
+    output = workspace / "Build/muyuPkg/uefipil.cfg"
+    output.parent.mkdir(parents=True, exist_ok=True)
+    config = config.replace(b"\n", b"\r\n")
+    if not output.exists() or output.read_bytes() != config:
+        output.write_bytes(config)
 
 
 # ####################################################################################### #
@@ -186,6 +214,7 @@ class PlatformBuilder (UefiBuilder, BuildSettingsManager):
 
     def PlatformPreBuild (self):
         prepare_pmic_glink(Path(self.GetWorkspaceRoot()))
+        prepare_adsp_pil(Path(self.GetWorkspaceRoot()))
         return 0
 
     def PlatformPostBuild (self):

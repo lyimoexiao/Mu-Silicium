@@ -10,6 +10,7 @@
 #include <Library/MuBootLog.h>
 #include <Library/UefiBootServicesTableLib.h>
 
+#include <Protocol/AcpiSystemDescriptionTable.h>
 #include <Protocol/SimpleFileSystem.h>
 
 #define MU_BOOT_LOG_PATH  L"\\muyu-boot.log"
@@ -84,6 +85,67 @@ OpenPeRoot (
 
   FreePool (Handles);
   return EFI_NOT_FOUND;
+}
+
+EFI_STATUS
+EFIAPI
+MuBootLogSaveIort (
+  VOID
+  )
+{
+  EFI_ACPI_SDT_PROTOCOL  *Sdt;
+  EFI_ACPI_SDT_HEADER    *Table;
+  EFI_ACPI_TABLE_VERSION Version;
+  EFI_FILE_PROTOCOL      *Root;
+  EFI_FILE_PROTOCOL      *File;
+  EFI_STATUS             Status;
+  UINTN                  Key;
+  UINTN                  Size;
+
+  Status = gBS->LocateProtocol (&gEfiAcpiSdtProtocolGuid, NULL, (VOID **)&Sdt);
+  if (EFI_ERROR (Status)) {
+    return EFI_UNSUPPORTED;
+  }
+  for (UINTN Index = 0; Index < 256; Index++) {
+    Status = Sdt->GetAcpiTable (Index, &Table, &Version, &Key);
+    if (EFI_ERROR (Status)) {
+      return Status;
+    }
+    if (Table->Signature != SIGNATURE_32 ('I', 'O', 'R', 'T')) {
+      continue;
+    }
+    Size = Table->Length;
+    if ((Size < 48) || (Size > SIZE_1MB) || (CalculateCheckSum8 ((UINT8 *)Table, Size) != 0)) {
+      return EFI_COMPROMISED_DATA;
+    }
+    Status = OpenPeRoot (&Root);
+    if (EFI_ERROR (Status)) {
+      return Status;
+    }
+    Status = Root->Open (Root, &File, L"\\muyu-efi-iort.bin",
+                          EFI_FILE_MODE_READ | EFI_FILE_MODE_WRITE | EFI_FILE_MODE_CREATE, 0);
+    if (!EFI_ERROR (Status)) {
+      UINT64 Existing;
+
+      Status = File->SetPosition (File, MAX_UINT64);
+      if (!EFI_ERROR (Status)) {
+        Status = File->GetPosition (File, &Existing);
+      }
+      if (!EFI_ERROR (Status)) {
+        Status = (Existing > Size) ? EFI_BAD_BUFFER_SIZE : File->SetPosition (File, 0);
+      }
+      if (!EFI_ERROR (Status)) {
+        Status = File->Write (File, &Size, Table);
+        if (!EFI_ERROR (Status)) {
+          Status = (Size == Table->Length) ? File->Flush (File) : EFI_DEVICE_ERROR;
+        }
+      }
+      File->Close (File);
+    }
+    Root->Close (Root);
+    return Status;
+  }
+  return EFI_OUT_OF_RESOURCES;
 }
 
 EFI_STATUS

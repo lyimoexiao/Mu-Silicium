@@ -16,4 +16,7 @@ UsbPortIsIdle (VOID);
 VOID
 RequestUsbDualRole (VOID);
 
+EFI_STATUS
+StartUsbAdsp (VOID);
+
 #endif /* _PLATFORM_BOOT_MANAGER_H_ */

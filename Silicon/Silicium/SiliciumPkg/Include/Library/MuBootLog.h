@@ -15,4 +15,10 @@ MuBootLogWrite (
   IN CONST CHAR16 *Message
   );
 
+EFI_STATUS
+EFIAPI
+MuBootLogSaveIort (
+  VOID
+  );
+
 #endif

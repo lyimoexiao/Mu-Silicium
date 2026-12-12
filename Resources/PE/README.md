@@ -129,7 +129,7 @@ For manual loading, run `muyu-pe-init.cmd spi` to test the SPI driver.
 Run `muyu-pe-init.cmd touch` to load the SPI and touch drivers.
 The log records when each `drvload` call starts and returns.
 
-## THP7 SPI4 startup diagnostics
+## THP8 SPI4 startup diagnostics
 
 THP6 replaces the 8280 SPI package in a separate ARM64 PE. The `muyuspi`
 KMDF driver checks `ACPI\QCOM060E` memory resources against the muyu SPI4
@@ -177,6 +177,33 @@ binary only if the current report says `IORT save status=0`. Other
 values are Win32 errors. A missing IORT is useful diagnostic information
 and does not stop the rest of the report.
 
+THP7 reached the desktop with `InitialMode=1`, `GsiEvents=0F`,
+`Interface=1`, `DmaIf=1` and Windows error 1168 for IORT. The THP8 EFI
+also checks the ACPI SDT protocol after connecting the boot volumes.
+Use `muyu-efi-iort.bin` only when the same boot records
+`EFI IORT export=Success` in `muyu-boot.log`.
+
+THP8 keeps SE DMA disabled. `muyuspi` 1.0.0.5 enables
+`Parameters\AllowGpioSpi` for the idle muyu engine with firmware revision
+`0x102` and the THP7 interface and event values. This experimental path
+drives SPI mode 0 in software using GPIO 16 for MISO, 17 for MOSI, 18
+for clock and 19 for active-low chip select. The 19.2 MHz ACPI setting
+identifies the target. Software transfer speed depends on MMIO latency.
+The driver saves the pin settings and output latches, initializes chip
+select high first and restores the pins on shutdown or setup failure.
+It releases chip select after a timeout and refuses further transfers
+until the next power cycle. It leaves the GENI mode and GSI events alone.
+
+`GPIO SPI` indicates that pin configuration succeeded. The separate
+`GPIO` row can still show Code 28 because the Windows GPIO controller
+driver is absent. Look for `Chip=0E326503`, touch stage 10, a started HID
+device and a response to a finger. `GpioIdle` packs the output latch and
+input sample of GPIO 16 through 19 in successive nibbles, starting at
+the low end. `ProbeBytes` contains the first four bytes of the first
+read on the wire. `FrameUs` measures the first large frame in microseconds.
+Set both SPI policy values to zero to stop at step 3 on a FIFO-disabled
+engine without changing the pins.
+
 Build with LLVM, Visual Studio C++ tools, Zig, SDK and WDK 10.0.26100.0.
 `$wdk` points to the
 directory containing `Include`, `Lib` and `bin`. `$llvm` contains
@@ -189,25 +216,25 @@ helper files against the pinned revision and includes their license.
 git clone https://github.com/MuxYang/uke-woa-repository.git pe-work/uke-ref
 git -C pe-work/uke-ref checkout --detach 7051f4a6b0376fd01fc9b2f9d90ec65c7d826060
 .\tools\build_muyu_spi.ps1 -LlvmBin $llvm -Wdk $wdk -Reference pe-work/uke-ref `
-    -OutDir pe-work/thp7 -SignThumbprint $thumbprint
+    -OutDir pe-work/thp8 -SignThumbprint $thumbprint
 .\tools\build_muyu_touch.ps1 -LlvmBin $llvm -Wdk $wdk -Firmware $firmware `
-    -OutDir pe-work/thp7/drivers/nt36xxx -SignThumbprint $thumbprint
-.\tools\build_muyu_devices.ps1 -Zig zig -OutDir pe-work/thp7 -CheckHost
+    -OutDir pe-work/thp8/drivers/nt36xxx -SignThumbprint $thumbprint
+.\tools\build_muyu_devices.ps1 -Zig zig -OutDir pe-work/thp8 -CheckHost
 ```
 
 Use the DISM procedure above to install both new packages in a test copy
-of the image. After committing the copy to `pe-work/thp7/serviced.wim`, run
+of the image. After committing the copy to `pe-work/thp8/serviced.wim`, run
 
 ```powershell
-python tools/pe_patch.py --wim pe-work/thp7/serviced.wim --out pe-work/thp7/muyu-thp7.wim `
-    --work pe-work/thp7/overlay --monitor pe-work/thp7/muyu-devices.exe `
-    --drivers pe-work/thp7/drivers --touch-test --fifo-test pe-work/thp7/muyuspi
+python tools/pe_patch.py --wim pe-work/thp8/serviced.wim --out pe-work/thp8/muyu-thp8.wim `
+    --work pe-work/thp8/overlay --monitor pe-work/thp8/muyu-devices.exe `
+    --drivers pe-work/thp8/drivers --touch-test --fifo-test pe-work/thp8/muyuspi
 ```
 
 Use a clean PECMD image with the test certificate installed. Set `$firmware`
 to the Tianma firmware path. The two packages are
-`pe-work/thp7/muyuspi/muyuspi.inf` and
-`pe-work/thp7/drivers/nt36xxx/nt36xxx.inf`. If starting from a copy of
+`pe-work/thp8/muyuspi/muyuspi.inf` and
+`pe-work/thp8/drivers/nt36xxx/nt36xxx.inf`. If starting from a copy of
 a previous test, identify and remove both older SPI and touch packages
 by their published OEM names in that copy first.
 The patcher updates the `X:\Drivers` fallback packages
@@ -301,7 +328,33 @@ polls with a 10 ms stall on retry. This also shortens the separate
 32-bit response loop. The vendor error paths remain intact. If the
 connection fails, the boot manager skips UCSI and proceeds to the menu.
 
-Start with the port empty. Check for `USB THP6.2`, `UCSI IPCC IRQ=105
+THP8 targets the slot A installation on muyu. The stock device tree routes
+the `PMIC_RTR_ADSP_APPS` channel through the ADSP SMEM transport. When
+the port is idle, the firmware checks the vendor PIL image records in
+IMEM and skips loading if an image overlaps the ADSP or DTB carveout.
+The build selects `modem_a` for `FULL_ADSP` and its `FULL_ADSP_DTB`
+prerequisite in a copy of the vendor configuration. It preserves the
+vendor memory ranges, image paths, proxy and authentication process.
+
+Before calling PIL, EFI checks for a single non-removable GPT volume
+named `modem_a`, the PIL protocol, the ADSP proxy, matching partition
+selectors and two ELF metadata files opened for reading. It temporarily
+exposes the real GPT entry to the vendor partition lookup when needed.
+The `UCSI ADSP PIL` result reports the load attempt. `Already Started`
+means the memory was occupied and the loader was skipped. GLINK can still
+try the existing endpoint if the port remains idle.
+
+THP8 distinguishes four `UCSI PMIC Connect` failures in the build copy
+of `PmicGlinkDxe` while retaining the bounded waits.
+
+| Result | Failure |
+| --- | --- |
+| Not Ready | Link callback registration |
+| No Response | ADSP transport did not come up |
+| Not Found | PMIC channel open request |
+| Time Out | PMIC channel did not become open |
+
+Start with the port empty. Check for `USB THP8`, `UCSI IPCC IRQ=105
 Poll=Success`, `UCSI GLINK`, `UCSI PMIC Connect` when opening a new
 channel, `UCSI reading version` and `UCSI DRP` in `muyu-boot.log`. The `IPCC`
 counter records handler invocations. Zero is expected if the source

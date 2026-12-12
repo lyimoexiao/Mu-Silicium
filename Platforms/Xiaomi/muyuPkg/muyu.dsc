@@ -73,6 +73,7 @@
   gSiliciumPkgTokenSpaceGuid.PcdUseUsbTypeCPartner|TRUE
   gSiliciumPkgTokenSpaceGuid.PcdUsbSpmiArbiterBase|0x0C400000
   gSiliciumPkgTokenSpaceGuid.PcdUsbGlinkInterrupt|0x105
+  gSiliciumPkgTokenSpaceGuid.PcdUsbAdspPilInfo|0x1468094C
 
 [LibraryClasses]
   #

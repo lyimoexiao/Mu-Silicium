@@ -12,6 +12,15 @@
 #define VOTE_PAGE 0x00152000ULL
 #define PIN_BASE 0x0F110000ULL
 #define PIN_MASK 0x3FFU
+#define PIN_FUNCTION 0x3CU
+#define PIN_OUTPUT 0x200U
+#define PIN_DRIVE_6MA 0x80U
+#define PIN_DATA 4U
+#define PIN_HIGH 2U
+#define PIN_MISO 0U
+#define PIN_MOSI PAGE_SIZE
+#define PIN_CLOCK (2 * PAGE_SIZE)
+#define PIN_SELECT (3 * PAGE_SIZE)
 #define SPI_HZ 19200000U
 #define FIFO_LIMIT 128U
 #define TX_WORD_COUNT 0x0FFFFFFFU
@@ -37,6 +46,7 @@ typedef struct {
     PULONG votes;
     PULONG pins;
     ULONG saved_pins[4];
+    ULONG saved_outputs[4];
     ULONG pin_count;
     ULONG added_votes;
     ULONG slot;
@@ -47,6 +57,9 @@ typedef struct {
     BOOLEAN failed;
     PUCHAR buffer;
     BOOLEAN use_dma;
+    BOOLEAN use_gpio;
+    BOOLEAN logged_read;
+    BOOLEAN logged_frame;
     DMA_BUFFER dma;
 } MUYU_SPI;
 
@@ -173,11 +186,12 @@ static NTSTATUS PrepareHardware(WDFDEVICE device, WDFCMRESLIST raw, WDFCMRESLIST
     return found ? STATUS_SUCCESS : STATUS_DEVICE_CONFIGURATION_ERROR;
 }
 
-static BOOLEAN allow_se_dma(void)
+static BOOLEAN setting_enabled(PCWSTR field)
 {
     WDFKEY key;
     ULONG enabled = 0;
-    DECLARE_CONST_UNICODE_STRING(name, L"AllowSeDma");
+    UNICODE_STRING name;
+    RtlInitUnicodeString(&name, field);
     NTSTATUS status = WdfDriverOpenParametersRegistryKey(WdfGetDriver(), KEY_QUERY_VALUE,
         WDF_NO_OBJECT_ATTRIBUTES, &key);
     if (!NT_SUCCESS(status))
@@ -214,6 +228,46 @@ static NTSTATUS prepare_dma(WDFDEVICE device, DMA_BUFFER *dma)
 
 static NTSTATUS dma_loopback(MUYU_SPI *spi);
 
+static NTSTATUS start_gpio(MUYU_SPI *spi)
+{
+    PULONG pins = spi->pins;
+    for (ULONG index = 0; index < 4; ++index) {
+        ULONG offset = index * PAGE_SIZE;
+        ULONG control = read_reg(pins, offset);
+        ULONG data = read_reg(pins, offset + PIN_DATA);
+        if (control == MAXULONG || data == MAXULONG ||
+            (control & PIN_FUNCTION) > 4U || ((control & 0x1800U) == 0x800U))
+            return STATUS_DEVICE_CONFIGURATION_ERROR;
+        spi->saved_pins[index] = control;
+        spi->saved_outputs[index] = data & PIN_HIGH;
+    }
+    record(L"GpioBefore", (spi->saved_pins[0] & 0xffU) | ((spi->saved_pins[1] & 0xffU) << 8) |
+        ((spi->saved_pins[2] & 0xffU) << 16) | ((spi->saved_pins[3] & 0xffU) << 24));
+    spi->pin_count = 4;
+    for (ULONG remaining = 4; remaining; --remaining) {
+        ULONG index = remaining - 1;
+        ULONG offset = index * PAGE_SIZE;
+        ULONG control = (spi->saved_pins[index] & ~PIN_MASK) | PIN_DRIVE_6MA;
+        if (index) {
+            write_reg(pins, offset + PIN_DATA, offset == PIN_SELECT ? PIN_HIGH : 0);
+            control |= PIN_OUTPUT;
+        }
+        write_reg(pins, offset, control);
+        if ((read_reg(pins, offset) ^ control) & PIN_MASK)
+            return STATUS_DEVICE_HARDWARE_ERROR;
+    }
+    KeStallExecutionProcessor(2);
+    ULONG lines = 0;
+    for (ULONG index = 0; index < 4; ++index)
+        lines |= (read_reg(pins, index * PAGE_SIZE + PIN_DATA) & 3U) << (4 * index);
+    record(L"GpioIdle", lines);
+    if ((lines & 0x2220U) != 0x2000U)
+        return STATUS_DEVICE_HARDWARE_ERROR;
+    record(L"GpioSpi", 1);
+    progress(spi, 5);
+    return STATUS_SUCCESS;
+}
+
 static NTSTATUS start_engine(WDFDEVICE device, MUYU_SPI *spi)
 {
     UKE_SPI_HW_CONFIG config;
@@ -245,14 +299,20 @@ static NTSTATUS start_engine(WDFDEVICE device, MUYU_SPI *spi)
     record(L"Interface", interfaces);
     record(L"DmaIf", dma_if);
     record(L"GeniStatus", read_reg(engine, UKE_GENI_STATUS));
-    record(L"GsiEvents", read_reg(engine, UKE_GENI_GSI_EVENT_EN));
-    record(L"InitialMode", read_reg(engine, UKE_GENI_DMA_MODE_EN));
+    ULONG events = read_reg(engine, UKE_GENI_GSI_EVENT_EN);
+    ULONG mode_before = read_reg(engine, UKE_GENI_DMA_MODE_EN);
+    record(L"GsiEvents", events);
+    record(L"InitialMode", mode_before);
     spi->use_dma = (interfaces & FIFO_DISABLED) != 0;
-    if (spi->use_dma) {
-        if (!allow_se_dma()) {
-            record(L"DmaBlocked", 1);
+    if (spi->use_dma && !setting_enabled(L"AllowSeDma")) {
+        record(L"DmaBlocked", 1);
+        if (!setting_enabled(L"AllowGpioSpi") || revision != 0x102U || interfaces != 1 ||
+            dma_if != 1 || mode_before != 1 || events != 0xf || read_reg(engine, UKE_GENI_STATUS))
             return STATUS_NOT_SUPPORTED;
-        }
+        spi->use_dma = FALSE;
+        spi->use_gpio = TRUE;
+    }
+    if (spi->use_dma) {
         if (interfaces == MAXULONG || dma_if == MAXULONG || !(dma_if & 1U))
             return STATUS_NOT_SUPPORTED;
         ULONG debug = read_reg(engine, DMA_DEBUG);
@@ -272,6 +332,8 @@ static NTSTATUS start_engine(WDFDEVICE device, MUYU_SPI *spi)
     spi->buffer = ExAllocatePool2(POOL_FLAG_NON_PAGED, MAX_TRANSFER, 'ipSM');
     if (!spi->pins || !spi->buffer)
         return STATUS_INSUFFICIENT_RESOURCES;
+    if (spi->use_gpio)
+        return start_gpio(spi);
     for (ULONG index = 0; index < 4; ++index) {
         ULONG offset = index * PAGE_SIZE;
         ULONG before = read_reg(spi->pins, offset);
@@ -336,7 +398,11 @@ static void stop_engine(MUYU_SPI *spi)
         for (ULONG index = 0; index < spi->pin_count; ++index) {
             ULONG offset = index * PAGE_SIZE;
             ULONG current = read_reg(spi->pins, offset);
+            if (spi->use_gpio && index && !(spi->saved_pins[index] & PIN_FUNCTION))
+                write_reg(spi->pins, offset + PIN_DATA, spi->saved_outputs[index]);
             write_reg(spi->pins, offset, (current & ~PIN_MASK) | (spi->saved_pins[index] & PIN_MASK));
+            if (spi->use_gpio && index && (spi->saved_pins[index] & PIN_FUNCTION))
+                write_reg(spi->pins, offset + PIN_DATA, spi->saved_outputs[index]);
         }
         MmUnmapIoSpace(spi->pins, 4 * PAGE_SIZE);
     }
@@ -360,6 +426,11 @@ static NTSTATUS EnterD0(WDFDEVICE device, WDF_POWER_DEVICE_STATE previous)
     record(L"Revision", 0);
     record(L"Mode", 0);
     record(L"DmaBlocked", 0);
+    record(L"GpioSpi", 0);
+    record(L"GpioIdle", 0);
+    record(L"GpioBefore", 0);
+    record(L"ProbeBytes", 0);
+    record(L"FrameUs", 0);
     record(L"Loop", STATUS_NOT_SUPPORTED);
     NTSTATUS status = start_engine(device, spi);
     if (!NT_SUCCESS(status)) {
@@ -538,6 +609,47 @@ static NTSTATUS dma_loopback(MUYU_SPI *spi)
     return status;
 }
 
+static NTSTATUS gpio_exchange(MUYU_SPI *spi, ULONG length, BOOLEAN reading)
+{
+    PULONG pins = spi->pins;
+    ULONGLONG start = KeQueryInterruptTime();
+    NTSTATUS status = STATUS_SUCCESS;
+    write_reg(pins, PIN_SELECT + PIN_DATA, 0);
+    for (ULONG index = 0; index < length; ++index) {
+        UCHAR output = reading ? 0 : spi->buffer[index];
+        UCHAR input = 0;
+        for (ULONG bit = 0x80; bit; bit >>= 1) {
+            if (!reading)
+                write_reg(pins, PIN_MOSI + PIN_DATA, (output & bit) ? PIN_HIGH : 0);
+            write_reg(pins, PIN_CLOCK + PIN_DATA, PIN_HIGH);
+            if (reading)
+                input = (UCHAR)((input << 1) | (read_reg(pins, PIN_MISO + PIN_DATA) & 1U));
+            write_reg(pins, PIN_CLOCK + PIN_DATA, 0);
+        }
+        if (reading)
+            spi->buffer[index] = input;
+        if ((index & 63U) == 63U && KeQueryInterruptTime() - start >= 4000000ULL) {
+            status = STATUS_IO_TIMEOUT;
+            break;
+        }
+    }
+    write_reg(pins, PIN_SELECT + PIN_DATA, PIN_HIGH);
+    write_reg(pins, PIN_MOSI + PIN_DATA, 0);
+    if (!NT_SUCCESS(status)) {
+        spi->failed = TRUE;
+        record(L"Length", length);
+        record(L"Error", status);
+    } else if (reading && !spi->logged_read && length >= 4) {
+        spi->logged_read = TRUE;
+        record(L"ProbeBytes", ((ULONG)spi->buffer[0] << 24) | ((ULONG)spi->buffer[1] << 16) |
+            ((ULONG)spi->buffer[2] << 8) | spi->buffer[3]);
+    } else if (reading && !spi->logged_frame && length >= 5435) {
+        spi->logged_frame = TRUE;
+        record(L"FrameUs", (ULONG)((KeQueryInterruptTime() - start) / 10));
+    }
+    return status;
+}
+
 static NTSTATUS exchange(MUYU_SPI *spi, ULONG length, BOOLEAN reading)
 {
     PULONG engine = spi->engine;
@@ -546,6 +658,8 @@ static NTSTATUS exchange(MUYU_SPI *spi, ULONG length, BOOLEAN reading)
     ULONGLONG deadline = KeQueryInterruptTime() + 1500000;
     if (spi->failed || (read_reg(engine, UKE_GENI_STATUS) & UKE_GENI_STATUS_M_ACTIVE))
         return STATUS_DEVICE_NOT_READY;
+    if (spi->use_gpio)
+        return gpio_exchange(spi, length, reading);
     if (spi->use_dma)
         return dma_exchange(spi, length, reading, FALSE);
     if ((read_reg(engine, UKE_GENI_RX_FIFO_STATUS) & RX_WORD_COUNT) ||

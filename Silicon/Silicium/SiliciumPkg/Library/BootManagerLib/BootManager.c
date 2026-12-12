@@ -600,7 +600,11 @@ PlatformBootManagerAfterConsole ()
   PrintLastBootStage ();
   SetBootStage (L"BootManagerAfterConsole");
   if (FixedPcdGetBool (PcdLogUsbDevices)) {
-    MuBootLogWrite (L"USB THP6.2");
+    CHAR16 Message[64];
+
+    MuBootLogWrite (L"USB THP8");
+    UnicodeSPrint (Message, sizeof (Message), L"EFI IORT export=%r", MuBootLogSaveIort ());
+    MuBootLogWrite (Message);
   }
   if (FixedPcdGetBool (PcdUseUsbTypeCPartner)) {
     EFI_EVENT SampleEvent;

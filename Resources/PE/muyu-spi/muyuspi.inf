@@ -3,7 +3,7 @@ Signature = "$WINDOWS NT$"
 Class = System
 ClassGuid = {4D36E97D-E325-11CE-BFC1-08002BE10318}
 Provider = %Provider%
-DriverVer = 12/12/2026,1.0.0.4
+DriverVer = 12/12/2026,1.0.0.5
 CatalogFile = muyuspi.cat
 PnpLockdown = 1
 
@@ -44,6 +44,7 @@ AddReg = Telemetry
 HKR,Parameters,Stage,0x00010001,0
 HKR,Parameters,Load,0x00010001,0
 HKR,Parameters,AllowSeDma,0x00010001,0
+HKR,Parameters,AllowGpioSpi,0x00010001,1
 
 [Spi.NT.Wdf]
 KmdfService = muyuspi, Framework
@@ -53,4 +54,4 @@ KmdfLibraryVersion = 1.33
 
 [Strings]
 Provider = "muyu WinPE"
-Description = "Xiaomi Pad 7 Pro SPI4 touch controller (FIFO and DMA diagnostics)"
+Description = "Xiaomi Pad 7 Pro SPI4 touch controller (GPIO fallback)"

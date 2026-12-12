@@ -397,10 +397,11 @@ static void collect_diagnostics(void)
     BOOL test = GetFileAttributesW(L"X:\\Windows\\System32\\muyu-touch-test") != INVALID_FILE_ATTRIBUTES;
     if (fifo_test()) {
         swprintf(diagnostics, _countof(diagnostics),
-            L"THP7 %ls Step=%lu SPI=%08lX Touch=%ls %lu/%lu Err=%08lX Ports=%ls FAT32=%ls",
-            spi_value(L"DmaBlocked") ? L"DMA off" : (spi_value(L"Mode") & 1) ? L"DMA" : spi,
+            L"THP8 %ls Step=%lu SPI=%08lX Touch=%ls %lu/%lu Err=%08lX Chip=%08lX Ports=%ls FAT32=%ls",
+            spi_value(L"GpioSpi") ? L"GPIO SPI" : spi_value(L"DmaBlocked") ? L"DMA off" :
+                (spi_value(L"Mode") & 1) ? L"DMA" : spi,
             spi_value(L"Stage"), spi_value(L"Error"),
-            touch, touch_value(L"Load"), touch_value(L"Stage"), touch_value(L"Error"), ports, log);
+            touch, touch_value(L"Load"), touch_value(L"Stage"), touch_value(L"Error"), touch_value(L"Chip"), ports, log);
         return;
     }
     swprintf(diagnostics, _countof(diagnostics), L"%ls   SPI=%ls   Touch=%ls   Ports=%ls   FAT32=%ls",
@@ -480,12 +481,15 @@ static BOOL collect(BOOL include_details)
                 L"%ls\r\nChip=%08lX Header=%08lX PollStatus=%08lX\r\n"
                 L"SpiLoad=%lu Rev=%04lX SpiErr=%08lX CoreHz=%lu Depth=%08lX Interface=%08lX Irq=%08lX\r\n"
                 L"DmaBlocked=%lu InitialMode=%08lX GsiEvents=%08lX\r\n"
+                L"GpioSpi=%lu GpioBefore=%08lX GpioIdle=%04lX ProbeBytes=%08lX FrameUs=%lu\r\n"
                 L"DmaIf=%08lX Mode=%08lX Loop=%08lX GeniStatus=%08lX DmaDebug=%08lX AfterReset=%08lX\r\n"
                 L"TxStatus=%08lX RxStatus=%08lX TxCount=%lu RxCount=%lu Length=%lu\r\n",
                 diagnostics, touch_value(L"Chip"), touch_value(L"Header"), touch_value(L"PollStatus"),
                 spi_value(L"Load"), spi_value(L"Revision") & 0xffff, spi_value(L"Error"),
                 spi_value(L"CoreHz"), spi_value(L"Depth"), spi_value(L"Interface"), spi_value(L"Irq"),
                 spi_value(L"DmaBlocked"), spi_value(L"InitialMode"), spi_value(L"GsiEvents"),
+                spi_value(L"GpioSpi"), spi_value(L"GpioBefore"), spi_value(L"GpioIdle"),
+                spi_value(L"ProbeBytes"), spi_value(L"FrameUs"),
                 spi_value(L"DmaIf"), spi_value(L"Mode"), spi_value(L"Loop"), spi_value(L"GeniStatus"),
                 spi_value(L"DmaDebug"), spi_value(L"AfterReset"), spi_value(L"TxStatus"),
                 spi_value(L"RxStatus"), spi_value(L"TxCount"), spi_value(L"RxCount"), spi_value(L"Length"));
