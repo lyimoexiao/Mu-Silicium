@@ -129,7 +129,7 @@ For manual loading, run `muyu-pe-init.cmd spi` to test the SPI driver.
 Run `muyu-pe-init.cmd touch` to load the SPI and touch drivers.
 The log records when each `drvload` call starts and returns.
 
-## THP8 SPI4 startup diagnostics
+## SPI4 startup and touch diagnostics
 
 THP6 replaces the 8280 SPI package in a separate ARM64 PE. The `muyuspi`
 KMDF driver checks `ACPI\QCOM060E` memory resources against the muyu SPI4
@@ -223,6 +223,31 @@ to the PE registry. Touch the screen again and look for `Cal=1` in the
 monitor to confirm the driver accepted it. The diagnostic band follows
 the desktop work area when Explorer starts after the two consoles.
 
+The THP9 five-point capture on the Tianma panel confirmed a 20-row
+offset. THP10 pairs `muyuspi` 1.0.0.7 with `nt36xxx` 22.39.10.254.
+The touch INF supplies the half-swap with an identity affine map.
+`Cal=1` should appear automatically. A missing or invalid map still
+allows the five-point test. The driver can bridge one missing sample
+in an established contact and track a nearby weaker signal for up to
+two frames. The active polling delay is 1 ms after the transfer.
+
+THP10 reads the first valid frame with the original GPIO timing.
+Subsequent 5,435-byte reads use ordered ARM64 register accesses with
+data memory barriers around the MISO sample. After two consecutive
+bad headers the driver reverts to the original timing until the next
+D0 entry. Short reads and writes keep their original timing. DMA
+remains disabled on the FIFO-disabled engine.
+
+Drag across the middle of the panel for ten seconds, try quick taps
+and then lift both fingers after a two-finger gesture. `Fast=1` means
+the faster transfer path is selected. `Active` shows the average interval
+between consecutive active polls in milliseconds. The PE records up to
+four additional snapshots at least 15 seconds apart after activity.
+Compare `FrameUs`, `FastFrameUs` and `ActiveUs` in `muyu-pe.log`.
+`BadFrames` counts failed reads or header checks. `WeakFrames` counts
+weak matches, `Bridged` counts recovered gaps and `ReportErrors` counts
+HID reporting failures on valid frames.
+
 Build with LLVM, Visual Studio C++ tools, Zig, SDK and WDK 10.0.26100.0.
 `$wdk` points to the
 directory containing `Include`, `Lib` and `bin`. `$llvm` contains
@@ -286,6 +311,7 @@ the failed transfer. `AfterReset` records DMA state after error recovery.
 | 7 | Write completed |
 | 8 | Read completed |
 | 9 | Read of at least 5,435 bytes completed |
+| 10 | First valid fast GPIO frame received |
 
 A completed transfer alone cannot establish that the controller returned
 valid touch data. Check the Touch and HID rows and verify input on screen.
@@ -303,8 +329,8 @@ device. Test USB 2.0 and SuperSpeed separately.
 The muyu firmware enables the vendor Type-C attach handler for both data
 roles and retries failed port reads. A direct change between UFP and DFP
 triggers a detach followed by a fresh poll, even if neither poll sampled
-the unplugged state. When the power protocol reports DFP
-before console setup, the boot manager skips the default peripheral request.
+the unplugged state. An initial DFP reading defers the default peripheral
+request until the power protocol reports a PC connection.
 The `TypeC Menu` and `TypeC Ready` records include protocol status and the
 reported role. With `Power=Success`, role 0 means detached, 1 means UFP
 and 2 means DFP. `Defer=1` means the peripheral request was skipped.
@@ -379,13 +405,32 @@ vendor parser normalizes the image names to `full_adsp_dtb` and
 THP9 checks those exact values along with the subsystem IDs, image paths,
 load flags, carveouts, partition selectors and proxy GUIDs.
 
-Start with the port empty. Check for `USB THP9`, `UCSI IPCC IRQ=105
+For the THP9 baseline, start with the port empty. Check for `USB THP9`, `UCSI IPCC IRQ=105
 Poll=Success`, `UCSI ADSP PIL`, `UCSI GLINK`, `UCSI PMIC Connect` when opening a new
 channel, `UCSI reading version` and `UCSI DRP` in `muyu-boot.log`. The `IPCC`
 counter records handler invocations. Zero is expected if the source
 remained masked. Attach the hub at BootMenu and compare `TypeC Ready`,
 `Vbus` and USB interface counts. Successful command completion alone
 does not prove a hub has power.
+
+On THP9 the ADSP loaded and the PMIC channel timed out. A hub attached
+at BootMenu still enumerated in EFI and PE. A hub attached during
+power-on produced a gray screen with no conclusive failure marker.
+
+THP10 schedules `UsbConfigDxe` from the BDS firmware volume after
+console setup and the ADSP checks. A build copy skips the immediate
+attach callback during driver initialization and keeps the periodic
+100 ms poll. For a pre-attached host the PIL path requires the same
+DFP role and CC orientation on each check, no sink, no detected VBUS
+and no active source. UCSI role commands require an idle port. A PC
+connection skips the ADSP load. The firmware never forces VBUS.
+
+Test with an unpowered hub attached before boot, then repeat with the
+port empty and connect the hub at BootMenu. Compare `USB THP10 console
+connected`, `USB before dispatch`, `UCSI ADSP PIL`, `USB dispatch
+result`, `USB first poll window passed`, `TypeC Menu` and `USB Ready`.
+If the screen stays gray, disconnect the hub and reboot with the PC
+cable attached to retrieve both logs through Mass Storage.
 
 Windows USB-C role switching remains experimental. The Android DTS connects
 the USB controller to UCSI over PMIC GLINK. The `zeroHYH/muyu-mainline`

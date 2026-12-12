@@ -21,6 +21,7 @@
 #define PIN_MOSI PAGE_SIZE
 #define PIN_CLOCK (2 * PAGE_SIZE)
 #define PIN_SELECT (3 * PAGE_SIZE)
+#define TOUCH_READ_BYTES 5435U
 #define SPI_HZ 19200000U
 #define FIFO_LIMIT 128U
 #define TX_WORD_COUNT 0x0FFFFFFFU
@@ -60,6 +61,8 @@ typedef struct {
     BOOLEAN use_gpio;
     BOOLEAN logged_read;
     BOOLEAN logged_frame;
+    BOOLEAN fast_frame;
+    ULONG bad_headers;
     DMA_BUFFER dma;
 } MUYU_SPI;
 
@@ -432,6 +435,8 @@ static NTSTATUS EnterD0(WDFDEVICE device, WDF_POWER_DEVICE_STATE previous)
     record(L"GpioBefore", 0);
     record(L"ProbeBytes", 0);
     record(L"FrameUs", 0);
+    record(L"FastFrameUs", 0);
+    record(L"FastRead", 0);
     record(L"Loop", STATUS_NOT_SUPPORTED);
     NTSTATUS status = start_engine(device, spi);
     if (!NT_SUCCESS(status)) {
@@ -613,13 +618,28 @@ static NTSTATUS dma_loopback(MUYU_SPI *spi)
 static NTSTATUS gpio_exchange(MUYU_SPI *spi, ULONG length, BOOLEAN reading)
 {
     PULONG pins = spi->pins;
-    ULONGLONG start = KeQueryInterruptTime();
+    BOOLEAN frame = reading && length == TOUCH_READ_BYTES;
+    BOOLEAN fast = frame && spi->fast_frame;
+    ULONGLONG counter;
+    ULONGLONG start = KeQueryInterruptTimePrecise(&counter);
     NTSTATUS status = STATUS_SUCCESS;
     write_reg(pins, PIN_SELECT + PIN_DATA, 0);
+    if (fast)
+        MemoryBarrier();
     for (ULONG index = 0; index < length; ++index) {
         UCHAR output = reading ? 0 : spi->buffer[index];
         UCHAR input = 0;
         for (ULONG bit = 0x80; bit; bit >>= 1) {
+            if (fast) {
+                PULONG clock = pins + (PIN_CLOCK + PIN_DATA) / sizeof(ULONG);
+                WRITE_REGISTER_NOFENCE_ULONG(clock, PIN_HIGH);
+                MemoryBarrier();
+                input = (UCHAR)((input << 1) |
+                    (READ_REGISTER_NOFENCE_ULONG(pins + (PIN_MISO + PIN_DATA) / sizeof(ULONG)) & 1U));
+                MemoryBarrier();
+                WRITE_REGISTER_NOFENCE_ULONG(clock, 0);
+                continue;
+            }
             if (!reading)
                 write_reg(pins, PIN_MOSI + PIN_DATA, (output & bit) ? PIN_HIGH : 0);
             write_reg(pins, PIN_CLOCK + PIN_DATA, PIN_HIGH);
@@ -629,7 +649,7 @@ static NTSTATUS gpio_exchange(MUYU_SPI *spi, ULONG length, BOOLEAN reading)
         }
         if (reading)
             spi->buffer[index] = input;
-        if ((index & 63U) == 63U && KeQueryInterruptTime() - start >= 4000000ULL) {
+        if ((index & 63U) == 63U && KeQueryInterruptTimePrecise(&counter) - start >= 4000000ULL) {
             status = STATUS_IO_TIMEOUT;
             break;
         }
@@ -640,13 +660,32 @@ static NTSTATUS gpio_exchange(MUYU_SPI *spi, ULONG length, BOOLEAN reading)
         spi->failed = TRUE;
         record(L"Length", length);
         record(L"Error", status);
+    } else if (frame) {
+        ULONG elapsed = (ULONG)((KeQueryInterruptTimePrecise(&counter) - start) / 10);
+        PUCHAR header = spi->buffer + 258;
+        BOOLEAN valid = header[0] == 0xa5 && header[1] == 0x61;
+        for (ULONG index = 4; valid && index < 12; ++index)
+            if (index != 6 && index != 7 && (header[index] ^ header[index + 8]) != 255)
+                valid = FALSE;
+        if (!spi->logged_frame && valid) {
+            spi->logged_frame = TRUE;
+            spi->fast_frame = TRUE;
+            record(L"FrameUs", elapsed);
+            record(L"FastRead", 1);
+        } else if (fast && valid) {
+            if (spi->stage < 10) {
+                record(L"FastFrameUs", elapsed);
+                progress(spi, 10);
+            }
+            spi->bad_headers = 0;
+        } else if (fast && ++spi->bad_headers >= 2) {
+            spi->fast_frame = FALSE;
+            record(L"FastRead", 0);
+        }
     } else if (reading && !spi->logged_read && length >= 4) {
         spi->logged_read = TRUE;
         record(L"ProbeBytes", ((ULONG)spi->buffer[0] << 24) | ((ULONG)spi->buffer[1] << 16) |
             ((ULONG)spi->buffer[2] << 8) | spi->buffer[3]);
-    } else if (reading && !spi->logged_frame && length >= 5435) {
-        spi->logged_frame = TRUE;
-        record(L"FrameUs", (ULONG)((KeQueryInterruptTime() - start) / 10));
     }
     return status;
 }
@@ -740,7 +779,7 @@ static void dispatch(WDFDEVICE device, SPBREQUEST request, size_t length, BOOLEA
     if (NT_SUCCESS(status) && reading)
         status = copy_chain(chain, spi->buffer, (ULONG)length, FALSE);
     if (NT_SUCCESS(status)) {
-        progress(spi, reading ? (length >= 5435 ? 9 : 8) : 7);
+        progress(spi, reading ? (length >= TOUCH_READ_BYTES ? 9 : 8) : 7);
         WdfRequestSetInformation((WDFREQUEST)request, length);
     }
     SpbRequestComplete(request, status);

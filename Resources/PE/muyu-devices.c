@@ -44,8 +44,8 @@ static DeviceGroup groups[] = {
     {L"HID",    L"HID\\",            NULL}
 };
 
-static wchar_t report[2048];
-static wchar_t diagnostics[160];
+static wchar_t report[3072];
+static wchar_t diagnostics[224];
 static wchar_t ports[40];
 static HFONT font;
 static RECT work_area;
@@ -405,12 +405,13 @@ static void collect_diagnostics(void)
     BOOL test = GetFileAttributesW(L"X:\\Windows\\System32\\muyu-touch-test") != INVALID_FILE_ATTRIBUTES;
     if (fifo_test()) {
         swprintf(diagnostics, _countof(diagnostics),
-            L"THP9 %ls Step=%lu SPI=%08lX Touch=%ls %lu/%lu Err=%08lX Chip=%08lX Ports=%ls Cal=%lu FAT32=%ls",
+            L"THP10 %ls Step=%lu SPI=%08lX Touch=%ls %lu/%lu Err=%08lX Ports=%ls Cal=%lu Fast=%lu Active=%lums Bad=%lu FAT32=%ls",
             spi_value(L"GpioSpi") ? L"GPIO SPI" : spi_value(L"DmaBlocked") ? L"DMA off" :
                 (spi_value(L"Mode") & 1) ? L"DMA" : spi,
             spi_value(L"Stage"), spi_value(L"Error"),
-            touch, touch_value(L"Load"), touch_value(L"Stage"), touch_value(L"Error"), touch_value(L"Chip"),
-            ports, touch_value(L"CalApplied"), log);
+            touch, touch_value(L"Load"), touch_value(L"Stage"), touch_value(L"Error"),
+            ports, touch_value(L"CalApplied"), spi_value(L"FastRead"),
+            (touch_value(L"ActiveUs") + 500) / 1000, touch_value(L"BadFrames"), log);
         return;
     }
     swprintf(diagnostics, _countof(diagnostics), L"%ls   SPI=%ls   Touch=%ls   Ports=%ls   FAT32=%ls",
@@ -491,6 +492,7 @@ static BOOL collect(BOOL include_details)
                 L"SpiLoad=%lu Rev=%04lX SpiErr=%08lX CoreHz=%lu Depth=%08lX Interface=%08lX Irq=%08lX\r\n"
                 L"DmaBlocked=%lu InitialMode=%08lX GsiEvents=%08lX\r\n"
                 L"GpioSpi=%lu GpioBefore=%08lX GpioIdle=%04lX ProbeBytes=%08lX FrameUs=%lu\r\n"
+                L"FastFrameUs=%lu Polls=%lu ActiveUs=%lu BadFrames=%lu WeakFrames=%lu Bridged=%lu ReportErrors=%lu\r\n"
                 L"DmaIf=%08lX Mode=%08lX Loop=%08lX GeniStatus=%08lX DmaDebug=%08lX AfterReset=%08lX\r\n"
                 L"TxStatus=%08lX RxStatus=%08lX TxCount=%lu RxCount=%lu Length=%lu\r\n",
                 diagnostics, touch_value(L"Chip"), touch_value(L"Header"), touch_value(L"PollStatus"),
@@ -499,6 +501,9 @@ static BOOL collect(BOOL include_details)
                 spi_value(L"DmaBlocked"), spi_value(L"InitialMode"), spi_value(L"GsiEvents"),
                 spi_value(L"GpioSpi"), spi_value(L"GpioBefore"), spi_value(L"GpioIdle"),
                 spi_value(L"ProbeBytes"), spi_value(L"FrameUs"),
+                spi_value(L"FastFrameUs"), touch_value(L"Polls"), touch_value(L"ActiveUs"),
+                touch_value(L"BadFrames"), touch_value(L"WeakFrames"), touch_value(L"Bridged"),
+                touch_value(L"ReportErrors"),
                 spi_value(L"DmaIf"), spi_value(L"Mode"), spi_value(L"Loop"), spi_value(L"GeniStatus"),
                 spi_value(L"DmaDebug"), spi_value(L"AfterReset"), spi_value(L"TxStatus"),
                 spi_value(L"RxStatus"), spi_value(L"TxCount"), spi_value(L"RxCount"), spi_value(L"Length"));
@@ -543,7 +548,7 @@ static void finish_calibration(HWND window)
         used += length;
     }
     swprintf(report + used, _countof(report) - used,
-        L"THP9 CalCount=%lu Fit=%d Saved=%d Half=%d Q16=%d,%d,%d,%d,%d,%d\r\n",
+        L"THP10 CalCount=%lu Fit=%d Saved=%d Half=%d Q16=%d,%d,%d,%d,%d,%d\r\n",
         sample_count, valid, saved, mapping.swap_halves, mapping.horizontal[0], mapping.horizontal[1],
         mapping.horizontal[2], mapping.vertical[0], mapping.vertical[1], mapping.vertical[2]);
     save_snapshot();
@@ -644,7 +649,7 @@ static void start_calibration(HWND owner)
     type.lpszClassName = L"MuyuCalibration";
     if (!RegisterClassW(&type))
         return;
-    HWND window = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, type.lpszClassName, L"muyu THP9",
+    HWND window = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, type.lpszClassName, L"muyu THP10",
         WS_POPUP | WS_VISIBLE, 0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN),
         owner, NULL, type.hInstance, NULL);
     if (window)
@@ -659,11 +664,15 @@ static LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM param, LPA
         return 0;
     }
     if (message == WM_TIMER && param == 2) {
-        static BOOL confirmed;
+        static DWORD saved_count;
+        static ULONGLONG next_save;
         layout(window);
-        collect(TRUE);
-        if (!confirmed && calibration_result && touch_value(L"CalApplied") == 1)
-            confirmed = save_snapshot();
+        if (collect(TRUE) && fifo_test() && saved_count < 4 && GetTickCount64() >= next_save &&
+            touch_value(L"CalApplied") == 1 && (calibration_result || touch_value(L"ActiveUs"))) {
+            next_save = GetTickCount64() + 15000;
+            if (save_snapshot())
+                ++saved_count;
+        }
         InvalidateRect(window, NULL, FALSE);
         return 0;
     }

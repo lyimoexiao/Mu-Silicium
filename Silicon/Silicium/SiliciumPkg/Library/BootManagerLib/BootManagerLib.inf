@@ -46,6 +46,7 @@
   PrintLib
   IoLib
   DxeServicesLib
+  DxeServicesTableLib
 
 [Pcd]
   gEfiMdePkgTokenSpaceGuid.PcdPlatformBootTimeOut
@@ -62,6 +63,7 @@
   gUsbControllerInitGuid
 
 [Protocols]
+  gEfiLoadedImageProtocolGuid
   gKeypadDeviceProtocolGuid
   gEfiGraphicsOutputProtocolGuid
   gEfiSimpleTextInputExProtocolGuid

@@ -5,7 +5,9 @@
   SPDX-License-Identifier: BSD-2-Clause-Patent
 **/
 
+#include <PiDxe.h>
 #include <Library/PcdLib.h>
+#include <Library/DxeServicesTableLib.h>
 #include <Library/DebugLib.h>
 #include <Library/DevicePathLib.h>
 #include <Library/AcpiTableUpdateLib.h>
@@ -24,6 +26,7 @@
 #include <Library/IoLib.h>
 
 #include <Protocol/SimpleFileSystem.h>
+#include <Protocol/LoadedImage.h>
 #include <Protocol/Usb2HostController.h>
 #include <Protocol/UsbIo.h>
 
@@ -62,8 +65,10 @@ typedef struct {
 
 STATIC EFI_GUID mUsbPowerGuid  = { 0xe07df17e, 0xe79e, 0x4150, { 0x93, 0x78, 0x50, 0x62, 0x3a, 0x14, 0x99, 0x4a } };
 STATIC EFI_GUID mUsbConfigGuid = { 0xe722b03f, 0xb250, 0x42ce, { 0x8e, 0xbd, 0x5b, 0xd5, 0x18, 0x12, 0xd0, 0x37 } };
+STATIC EFI_GUID mUsbConfigFile = { 0xcd823a4d, 0x7dec, 0x4531, { 0xae, 0x5d, 0x41, 0x34, 0xfa, 0x41, 0x27, 0xb8 } };
 STATIC BOOLEAN  mDeferredPeripheralInit;
 STATIC UINT32   mInitialRole = MAX_UINT32;
+STATIC UINT32   mInitialOrientation;
 STATIC UINT32   mUsbSamples[4];
 
 STATIC
@@ -162,9 +167,10 @@ ReadUsbPartner (
   return Power->GetTypeCPortStatus (0, PortStatus);
 }
 
+STATIC
 BOOLEAN
-UsbPortIsIdle (
-  VOID
+UsbPortUnpowered (
+  IN BOOLEAN AttachedHost
   )
 {
   MU_USB_POWER_PROTOCOL *Power;
@@ -177,9 +183,63 @@ UsbPortIsIdle (
          (Power->GetTypeCPortStatus != NULL) && (Power->GetVbusDetect != NULL) &&
          (Power->GetVbusSourceOk != NULL) &&
          !EFI_ERROR (Power->GetTypeCPortStatus (0, &Port)) &&
-         (Port.Role == 0) && (Port.Orientation == 0) &&
+         (Port.Sink == 0) &&
+         (AttachedHost ?
+          ((Port.Role == 2) && (Port.Orientation == mInitialOrientation) &&
+           ((Port.Orientation == 1) || (Port.Orientation == 2))) :
+          ((Port.Role == 0) && (Port.Orientation == 0))) &&
          !EFI_ERROR (Power->GetVbusDetect (0, &Vbus)) && !Vbus &&
          !EFI_ERROR (Power->GetVbusSourceOk (0, &Source)) && !Source;
+}
+
+BOOLEAN
+UsbPortIsIdle (
+  VOID
+  )
+{
+  return UsbPortUnpowered (FALSE);
+}
+
+BOOLEAN
+UsbAdspPowerSafe (
+  VOID
+  )
+{
+  return ((mInitialRole == 0) && UsbPortIsIdle ()) ||
+         ((mInitialRole == 2) && UsbPortUnpowered (TRUE));
+}
+
+STATIC
+EFI_STATUS
+DispatchUsbConfig (
+  VOID
+  )
+{
+  EFI_LOADED_IMAGE_PROTOCOL *Image;
+  EFI_STATUS                Status;
+  VOID                      *Config;
+
+  Status = gBS->LocateProtocol (&mUsbConfigGuid, NULL, &Config);
+  if (Status != EFI_NOT_FOUND) {
+    return Status;
+  }
+  Status = gBS->HandleProtocol (gImageHandle, &gEfiLoadedImageProtocolGuid, (VOID **)&Image);
+  if (EFI_ERROR (Status)) {
+    return Status;
+  }
+  if ((Image == NULL) || (Image->DeviceHandle == NULL)) {
+    return EFI_NOT_FOUND;
+  }
+  Status = gDS->Schedule (Image->DeviceHandle, &mUsbConfigFile);
+  if (EFI_ERROR (Status)) {
+    return Status;
+  }
+  MuBootLogWrite (L"USB dispatch UsbConfigDxe");
+  Status = gDS->Dispatch ();
+  if (EFI_ERROR (Status)) {
+    return Status;
+  }
+  return gBS->LocateProtocol (&mUsbConfigGuid, NULL, &Config);
 }
 
 STATIC
@@ -520,17 +580,51 @@ PlatformBootManagerBeforeConsole ()
       }
       if (!EFI_ERROR (ReadUsbPartner (&Port))) {
         mInitialRole = Port.Role;
+        mInitialOrientation = Port.Orientation;
         if ((Port.Role == 1) || (Port.Role == 2)) {
           break;
         }
       }
     }
-    mDeferredPeripheralInit = (mInitialRole == 2);
-  }
-
-  if (!mDeferredPeripheralInit) {
+  } else {
     EfiEventGroupSignal (&gUsbControllerInitGuid);
   }
+}
+
+STATIC
+VOID
+StartTypeCController (
+  VOID
+  )
+{
+  MU_USB_PORT_STATUS Port = { 0 };
+  EFI_STATUS         Status;
+  CHAR16             Message[96];
+
+  UnicodeSPrint (Message, sizeof (Message), L"USB before dispatch Initial=%x CC=%u", mInitialRole, mInitialOrientation);
+  MuBootLogWrite (Message);
+  if (UsbAdspPowerSafe ()) {
+    RequestUsbDualRole ();
+  } else {
+    MuBootLogWrite (L"USB ADSP skipped: power or role check");
+  }
+
+  Status = DispatchUsbConfig ();
+  UnicodeSPrint (Message, sizeof (Message), L"USB dispatch result=%r", Status);
+  MuBootLogWrite (Message);
+  if (EFI_ERROR (Status)) {
+    return;
+  }
+  Status = ReadUsbPartner (&Port);
+  mDeferredPeripheralInit = EFI_ERROR (Status) || (mInitialRole == 2) ||
+                            ((Port.Role != 1) && !((Port.Role == 0) && (mInitialRole == 0) && UsbPortIsIdle ()));
+  if (!mDeferredPeripheralInit) {
+    MuBootLogWrite (L"USB peripheral init");
+    EfiEventGroupSignal (&gUsbControllerInitGuid);
+  }
+  MuBootLogWrite (L"USB waiting for first poll");
+  gBS->Stall (150000);
+  MuBootLogWrite (L"USB first poll window passed");
 }
 
 VOID
@@ -588,6 +682,9 @@ PlatformBootManagerAfterConsole ()
   // Make sure the PE volume is connected before the boot log is written.
   EfiBootManagerConnectAll ();
   Print (L"[Mu] ConnectAll (boot log) done\n");
+  if (FixedPcdGetBool (PcdLogUsbDevices)) {
+    MuBootLogWrite (L"USB THP10 console connected");
+  }
 
   // Display Boot Logo
   Status = DisplayBootGraphic (BG_SYSTEM_LOGO);
@@ -602,18 +699,14 @@ PlatformBootManagerAfterConsole ()
   if (FixedPcdGetBool (PcdLogUsbDevices)) {
     CHAR16 Message[64];
 
-    MuBootLogWrite (L"USB THP9");
+    MuBootLogWrite (L"USB THP10");
     UnicodeSPrint (Message, sizeof (Message), L"EFI IORT export=%r", MuBootLogSaveIort ());
     MuBootLogWrite (Message);
   }
   if (FixedPcdGetBool (PcdUseUsbTypeCPartner)) {
     EFI_EVENT SampleEvent;
 
-    if ((mInitialRole == 0) && UsbPortIsIdle ()) {
-      RequestUsbDualRole ();
-    } else {
-      MuBootLogWrite (L"UCSI skipped: port not idle");
-    }
+    StartTypeCController ();
     Status = gBS->CreateEvent (EVT_TIMER | EVT_NOTIFY_SIGNAL, TPL_CALLBACK, SampleUsbPartner, NULL, &SampleEvent);
     if (!EFI_ERROR (Status)) {
       Status = gBS->SetTimer (SampleEvent, TimerPeriodic, EFI_TIMER_PERIOD_MILLISECONDS (250));

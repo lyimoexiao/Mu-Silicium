@@ -279,6 +279,7 @@ RequestUsbDualRole (
   EFI_STATUS    Status;
   MU_PMIC_GLINK *Link;
   CHAR16        Message[96];
+  BOOLEAN       Idle = UsbPortIsIdle ();
 
   Status = gBS->LocateProtocol (&mPmicGlinkProtocol, NULL, (VOID **)&Link);
   if (EFI_ERROR (Status) || (Link == NULL) || (Link->Revision != 0x10009) ||
@@ -292,13 +293,17 @@ RequestUsbDualRole (
   if (EFI_ERROR (Status)) {
     return;
   }
-  if (FixedPcdGet32 (PcdUsbAdspPilInfo) != 0 && UsbPortIsIdle ()) {
+  if (!UsbAdspPowerSafe ()) {
+    MuBootLogWrite (L"USB ADSP skipped: port changed");
+    return;
+  }
+  if (FixedPcdGet32 (PcdUsbAdspPilInfo) != 0) {
     Status = StartUsbAdsp ();
     UnicodeSPrint (Message, sizeof (Message), L"UCSI ADSP PIL=%r", Status);
     MuBootLogWrite (Message);
   }
-  if (!UsbPortIsIdle ()) {
-    MuBootLogWrite (L"UCSI skipped: port changed");
+  if (!Idle || !UsbPortIsIdle ()) {
+    MuBootLogWrite (L"UCSI skipped: partner present");
     return;
   }
   MuBootLogWrite (L"UCSI loading GLINK");

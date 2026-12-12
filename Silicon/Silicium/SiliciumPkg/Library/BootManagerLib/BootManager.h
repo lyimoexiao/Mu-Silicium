@@ -13,6 +13,9 @@ EnterBootManager ();
 BOOLEAN
 UsbPortIsIdle (VOID);
 
+BOOLEAN
+UsbAdspPowerSafe (VOID);
+
 VOID
 RequestUsbDualRole (VOID);
 

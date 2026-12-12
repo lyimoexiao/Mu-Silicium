@@ -90,7 +90,6 @@ APRIORI DXE {
 
   INF Binaries/muyu/QcomPkg/Drivers/UsbMsdDxe/UsbMsdDxe.inf
   INF Binaries/muyu/QcomPkg/Drivers/UsbDeviceDxe/UsbDeviceDxe.inf
-  INF Binaries/muyu/QcomPkg/Drivers/UsbConfigDxe/UsbConfigDxe.inf
   INF Binaries/muyu/QcomPkg/Drivers/ButtonsDxe/ButtonsDxe.inf
   INF Binaries/muyu/QcomPkg/Drivers/TsensDxe/TsensDxe.inf
   INF Binaries/muyu/QcomPkg/Drivers/LimitsDxe/LimitsDxe.inf

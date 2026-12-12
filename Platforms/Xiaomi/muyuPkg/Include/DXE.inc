@@ -100,7 +100,11 @@
 
   INF Binaries/muyu/QcomPkg/Drivers/UsbMsdDxe/UsbMsdDxe.inf
   INF Binaries/muyu/QcomPkg/Drivers/UsbDeviceDxe/UsbDeviceDxe.inf
-  INF Binaries/muyu/QcomPkg/Drivers/UsbConfigDxe/UsbConfigDxe.inf
+  FILE DRIVER = CD823A4D-7DEC-4531-AE5D-4134FA4127B8 {
+    SECTION DXE_DEPEX_EXP = { SOR TRUE }
+    SECTION PE32 = Build/muyuPkg/UsbConfigDxe.efi
+    SECTION UI = "UsbConfigDxe"
+  }
   INF Binaries/muyu/QcomPkg/Drivers/UsbInitDxe/UsbInitDxe.inf
   INF Binaries/muyu/QcomPkg/Drivers/UCDxe/UCDxe.inf
   INF Binaries/muyu/QcomPkg/Drivers/RNGDxe/RngDxe.inf

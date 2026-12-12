@@ -206,7 +206,7 @@ StartUsbAdsp (
   EFI_STATUS          Status;
   BOOLEAN             Installed = FALSE;
 
-  if ((Info == 0) || !UsbPortIsIdle ()) {
+  if ((Info == 0) || !UsbAdspPowerSafe ()) {
     return EFI_NOT_READY;
   }
   Status = CheckPilMemory (Info);
@@ -255,7 +255,7 @@ StartUsbAdsp (
   MuBootLogWrite (L"ADSP loading FULL_ADSP from modem_a");
   Status = CheckPilMemory (Info);
   if (!EFI_ERROR (Status)) {
-    Status = UsbPortIsIdle () ? Pil->ProcessImage (L"full_adsp") : EFI_NOT_READY;
+    Status = UsbAdspPowerSafe () ? Pil->ProcessImage (L"full_adsp") : EFI_NOT_READY;
   }
   if (Installed && EFI_ERROR (gBS->UninstallProtocolInterface (Volume, &mPartitionRecordGuid, &mModemRecord))) {
     MuBootLogWrite (L"ADSP partition record still in use");

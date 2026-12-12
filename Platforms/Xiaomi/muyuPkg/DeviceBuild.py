@@ -49,6 +49,21 @@ def prepare_pmic_glink(workspace: Path):
         output.write_bytes(image)
 
 
+def defer_first_usb_poll(workspace: Path):
+    source = workspace / "Binaries/muyu/QcomPkg/Drivers/UsbConfigDxe/UsbConfigDxe.patched.efi"
+    image = bytearray(source.read_bytes())
+    if sha256(image).hexdigest() != "3f156aab9a4542e7244284d7d09eab512159df40820355367316fcf4482d4155":
+        raise ValueError("Unexpected muyu UsbConfigDxe revision")
+    signal_event = 0x4974
+    if image[signal_event:signal_event + 4] != bytes.fromhex("00013fd6"):
+        raise ValueError("Unexpected immediate Type-C poll")
+    image[signal_event:signal_event + 4] = bytes.fromhex("1f2003d5")
+    output = workspace / "Build/muyuPkg/UsbConfigDxe.efi"
+    output.parent.mkdir(parents=True, exist_ok=True)
+    if not output.exists() or output.read_bytes() != image:
+        output.write_bytes(image)
+
+
 def prepare_adsp_pil(workspace: Path):
     source = workspace / "Binaries/muyu/RawFiles/uefipil.cfg"
     config = source.read_bytes().replace(b"\r\n", b"\n")
@@ -214,6 +229,7 @@ class PlatformBuilder (UefiBuilder, BuildSettingsManager):
 
     def PlatformPreBuild (self):
         prepare_pmic_glink(Path(self.GetWorkspaceRoot()))
+        defer_first_usb_poll(Path(self.GetWorkspaceRoot()))
         prepare_adsp_pil(Path(self.GetWorkspaceRoot()))
         return 0
 
