@@ -64,7 +64,6 @@ APRIORI DXE {
   INF Binaries/muyu/QcomPkg/Drivers/PILProxyDxe/PILProxyDxe.inf
   INF Binaries/muyu/QcomPkg/Drivers/PILDxe/PILDxe.inf
   INF Binaries/muyu/QcomPkg/Drivers/SPSSDxe/SPSSDxe.inf
-  INF Binaries/muyu/QcomPkg/Drivers/GLinkDxe/GLinkDxe.inf
 
   INF MdeModulePkg/Universal/WatchdogTimerDxe/WatchdogTimer.inf
   INF MdeModulePkg/Universal/SecurityStubDxe/SecurityStubDxe.inf

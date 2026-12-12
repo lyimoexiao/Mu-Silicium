@@ -80,7 +80,6 @@
   INF Binaries/muyu/QcomPkg/Drivers/ChargerExDxe/ChargerExDxe.inf
   INF Binaries/muyu/QcomPkg/Drivers/IPCCDxe/IPCCDxe.inf
   INF Binaries/muyu/QcomPkg/Drivers/Smp2pDxe/Smp2pDxe.inf
-  #INF Binaries/muyu/QcomPkg/Drivers/GLinkDxe/GLinkDxe.inf
   INF Binaries/muyu/QcomPkg/Drivers/PmicGlinkDxe/PmicGlinkDxe.inf
   INF Binaries/muyu/QcomPkg/Drivers/QcomChargerDxe/QcomChargerDxeLA.inf
   INF Binaries/muyu/QcomPkg/Drivers/UsbPwrCtrlDxe/UsbPwrCtrlDxe.inf

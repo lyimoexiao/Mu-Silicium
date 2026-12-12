@@ -71,6 +71,7 @@
   gSiliciumPkgTokenSpaceGuid.PcdForceBootManager|TRUE
   gSiliciumPkgTokenSpaceGuid.PcdLogUsbDevices|TRUE
   gSiliciumPkgTokenSpaceGuid.PcdUseUsbTypeCPartner|TRUE
+  gSiliciumPkgTokenSpaceGuid.PcdUsbSpmiArbiterBase|0x0C400000
 
 [LibraryClasses]
   #

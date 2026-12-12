@@ -3,7 +3,7 @@ Signature = "$WINDOWS NT$"
 Class = System
 ClassGuid = {4D36E97D-E325-11CE-BFC1-08002BE10318}
 Provider = %Provider%
-DriverVer = 12/12/2026,1.0.0.2
+DriverVer = 12/12/2026,1.0.0.3
 CatalogFile = muyuspi.cat
 PnpLockdown = 1
 
@@ -52,4 +52,4 @@ KmdfLibraryVersion = 1.33
 
 [Strings]
 Provider = "muyu WinPE"
-Description = "Xiaomi Pad 7 Pro SPI4 touch controller (FIFO test)"
+Description = "Xiaomi Pad 7 Pro SPI4 touch controller (SE DMA and FIFO test)"

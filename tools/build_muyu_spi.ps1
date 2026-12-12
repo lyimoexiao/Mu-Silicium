@@ -41,8 +41,7 @@ foreach ($inputFile in 'uke_qup_spi_hw.c','uke_qup_spi_hw.h') {
 $objects = foreach ($unit in "$source\muyuspi.c","$helpers\uke_qup_spi_hw.c") {
     $object = Join-Path $output ([IO.Path]::GetFileNameWithoutExtension($unit) + '.obj')
     & "$compiler\clang-cl.exe" --target=aarch64-pc-windows-msvc /nologo /c /kernel /O2 /Gy /GS /Zl /std:c11 `
-        /D_ARM64_ /DARM64 /D_KERNEL_MODE /DUKE_KERNEL_BUILD=1 /D_WIN32_WINNT=0x0A00 /DNTDDI_VERSION=0x0A00000C `
-        /DKMDF_VERSION_MAJOR=1 /DKMDF_VERSION_MINOR=33 /DKMDF_MINIMUM_VERSION_REQUIRED=33 `
+        /D_ARM64_ /DARM64 /D_KERNEL_MODE /DUKE_KERNEL_BUILD=1 /D_WIN32_WINNT=0x0A00 `
         "/I$helpers" "/imsvc$headers" "/imsvc$headers\crt" "/imsvc$headers\spb\1.1" `
         "/imsvc$wdkRoot\Include\wdf\kmdf\1.33" "/imsvc$Sdk\Include\$kit\shared" `
         @compileFlags -Wno-invalid-token-paste "/Fo$object" $unit | Out-Host

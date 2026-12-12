@@ -55,7 +55,7 @@ $objects = foreach ($file in Get-ChildItem -LiteralPath "$source\src" -Filter '*
     $object
 }
 
-& $toolchain.Linker @linkFlags "/out:$package\nt36xxx.sys" @objects "$kmdfLib\wdfdriverentry.lib" "$kmdfLib\wdfldr.lib" `
+& $toolchain.Linker @linkFlags "/map:$objDir\nt36xxx.map" "/out:$package\nt36xxx.sys" @objects "$kmdfLib\wdfdriverentry.lib" "$kmdfLib\wdfldr.lib" `
     "$kernelLib\ntoskrnl.lib" "$kernelLib\hal.lib" "$kernelLib\hidclass.lib" "$kernelLib\bufferoverflowfastfailk.lib"
 if ($LASTEXITCODE) { throw 'Driver link failed' }
 

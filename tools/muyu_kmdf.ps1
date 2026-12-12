@@ -15,7 +15,8 @@ function Get-MuyuKmdfToolchain {
     }
     @{
         Linker = (Resolve-Path -LiteralPath $Linker).Path
-        Compile = @('/guard:cf', $context)
+        Compile = @('/guard:cf', $context, '/DNTDDI_VERSION=0x0A00000C',
+            '/DKMDF_VERSION_MAJOR=1', '/DKMDF_VERSION_MINOR=33', '/DKMDF_MINIMUM_VERSION_REQUIRED=33')
         Link = @('/nologo', '/wx', '/machine:arm64', '/driver', '/subsystem:native,10.00',
             '/osversion:10.0', '/entry:FxDriverEntry', '/nodefaultlib', '/incremental:no',
             '/opt:ref', '/integritycheck', '/guard:cf', '/dynamicbase', '/nxcompat')

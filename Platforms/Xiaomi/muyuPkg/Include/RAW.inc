@@ -1,3 +1,8 @@
+  FILE FREEFORM = 7942A7EB-B7D5-4E2E-B908-831E4DE55B58 {
+    SECTION UI = "GLinkDxe"
+    SECTION RAW = Binaries/muyu/QcomPkg/Drivers/GLinkDxe/GLinkDxe.efi
+  }
+
   FILE FREEFORM = A1E235DE-E825-4591-9623-C43175811826 {
     SECTION UI = "SecParti.cfg"
     SECTION RAW = Binaries/muyu/RawFiles/SecParti.cfg

@@ -14,6 +14,7 @@
 
 [Sources]
   BootManager.c
+  UsbUcsi.c
   KeyCallback.c
 
 [Packages]
@@ -39,12 +40,15 @@
   DevicePathLib
   MuBootLogLib
   PrintLib
+  IoLib
+  DxeServicesLib
 
 [Pcd]
   gEfiMdePkgTokenSpaceGuid.PcdPlatformBootTimeOut
   gSiliciumPkgTokenSpaceGuid.PcdForceBootManager
   gSiliciumPkgTokenSpaceGuid.PcdLogUsbDevices
   gSiliciumPkgTokenSpaceGuid.PcdUseUsbTypeCPartner
+  gSiliciumPkgTokenSpaceGuid.PcdUsbSpmiArbiterBase
 
 [Guids]
   gSiliciumPkgTokenSpaceGuid

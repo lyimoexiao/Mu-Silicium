@@ -21,6 +21,7 @@
 #include <Library/BootGraphics.h>
 #include <Library/MuBootLog.h>
 #include <Library/PrintLib.h>
+#include <Library/IoLib.h>
 
 #include <Protocol/SimpleFileSystem.h>
 #include <Protocol/Usb2HostController.h>
@@ -66,6 +67,81 @@ STATIC UINT32   mInitialRole = MAX_UINT32;
 STATIC UINT32   mUsbSamples[4];
 
 STATIC
+UINT32
+ReadSpmiByte (
+  IN UINTN  Observer,
+  IN UINT8  Offset
+  )
+{
+  UINT32 Status;
+
+  MmioWrite32 (Observer, BIT27 | ((UINT32)Offset << 4));
+  for (UINTN Attempt = 0; Attempt < 100; Attempt++) {
+    Status = MmioRead32 (Observer + 8);
+    if ((Status & 0x0F) != 0) {
+      return ((Status & 0x0F) == BIT0) ? MmioRead32 (Observer + 0x18) & 0xFF : MAX_UINT32;
+    }
+    gBS->Stall (1);
+  }
+
+  return MAX_UINT32;
+}
+
+STATIC
+VOID
+LogUsbPmic (
+  VOID
+  )
+{
+  CONST UINTN  Base = FixedPcdGet32 (PcdUsbSpmiArbiterBase);
+  CONST UINT16 Peripheral[] = { 0x72B, 0x727, 0x7FD };
+  CONST UINT8  Registers[][4] = {
+    { 0x06, 0x08, 0x0B, 0x44 },
+    { 0x0B, 0x10, 0x40, 0x53 },
+    { 0x08, 0x46, 0xE8, 0xED }
+  };
+  UINT32 Limit;
+  CHAR16 Message[128];
+
+  if ((Base == 0) || ((MmioRead32 (Base) >> 28) != 7)) {
+    return;
+  }
+
+  Limit = MmioRead32 (Base + 4) & 0x7FF;
+  if ((Limit == 0) || (Limit > 896)) {
+    MuBootLogWrite (L"USB PMIC invalid APID count");
+    return;
+  }
+
+  for (UINTN Block = 0; Block < ARRAY_SIZE (Peripheral); Block++) {
+    UINT32 Apid;
+    UINT32 Values[4];
+    UINT32 Owner;
+    UINTN  Observer;
+
+    for (Apid = 0; Apid < Limit; Apid++) {
+      if (((MmioRead32 (Base + 0x2000 + Apid * 4) >> 8) & 0xFFF) == Peripheral[Block]) {
+        break;
+      }
+    }
+    if (Apid == Limit) {
+      UnicodeSPrint (Message, sizeof (Message), L"USB PMIC PPID=%x missing", Peripheral[Block]);
+    } else {
+      Owner    = MmioRead32 (Base + 0x2D000 + Apid * 4) & 7;
+      Observer = Base + 0x40000 + Apid * 0x20;
+      for (UINTN Index = 0; Index < ARRAY_SIZE (Values); Index++) {
+        Values[Index] = ReadSpmiByte (Observer, Registers[Block][Index]);
+      }
+      UnicodeSPrint (
+        Message, sizeof (Message), L"USB PMIC PPID=%x APID=%u Owner=%u Reg=%02x,%02x,%02x,%02x",
+        Peripheral[Block], Apid, Owner, Values[0], Values[1], Values[2], Values[3]
+        );
+    }
+    MuBootLogWrite (Message);
+  }
+}
+
+STATIC
 EFI_STATUS
 ReadUsbPartner (
   OUT MU_USB_PORT_STATUS *PortStatus
@@ -86,6 +162,26 @@ ReadUsbPartner (
   return Power->GetTypeCPortStatus (0, PortStatus);
 }
 
+BOOLEAN
+UsbPortIsIdle (
+  VOID
+  )
+{
+  MU_USB_POWER_PROTOCOL *Power;
+  MU_USB_PORT_STATUS    Port = { 0 };
+  BOOLEAN               Vbus = TRUE;
+  BOOLEAN               Source = TRUE;
+
+  return !EFI_ERROR (gBS->LocateProtocol (&mUsbPowerGuid, NULL, (VOID **)&Power)) &&
+         (Power != NULL) && (Power->Revision == 0x10003) &&
+         (Power->GetTypeCPortStatus != NULL) && (Power->GetVbusDetect != NULL) &&
+         (Power->GetVbusSourceOk != NULL) &&
+         !EFI_ERROR (Power->GetTypeCPortStatus (0, &Port)) &&
+         (Port.Role == 0) && (Port.Orientation == 0) &&
+         !EFI_ERROR (Power->GetVbusDetect (0, &Vbus)) && !Vbus &&
+         !EFI_ERROR (Power->GetVbusSourceOk (0, &Source)) && !Source;
+}
+
 STATIC
 VOID
 EFIAPI
@@ -99,6 +195,10 @@ SampleUsbPartner (
 
   Status = ReadUsbPartner (&Port);
   mUsbSamples[(!EFI_ERROR (Status) && (Port.Role <= 2)) ? Port.Role : 3]++;
+  if (mDeferredPeripheralInit && !EFI_ERROR (Status) && (Port.Role == 1)) {
+    mDeferredPeripheralInit = FALSE;
+    EfiEventGroupSignal (&gUsbControllerInitGuid);
+  }
 }
 
 STATIC
@@ -208,6 +308,7 @@ LogUsbDevices (
       );
     MuBootLogWrite (Message);
     LogUsbPower (&Port);
+    LogUsbPmic ();
   }
 
   Status = gBS->LocateHandleBuffer (ByProtocol, &gEfiUsb2HcProtocolGuid, NULL, &Controllers, &Handles);
@@ -499,17 +600,28 @@ PlatformBootManagerAfterConsole ()
   PrintLastBootStage ();
   SetBootStage (L"BootManagerAfterConsole");
   if (FixedPcdGetBool (PcdLogUsbDevices)) {
-    if (FixedPcdGetBool (PcdUseUsbTypeCPartner)) {
-      EFI_EVENT SampleEvent;
+    MuBootLogWrite (L"USB THP6");
+  }
+  if (FixedPcdGetBool (PcdUseUsbTypeCPartner)) {
+    EFI_EVENT SampleEvent;
 
-      Status = gBS->CreateEvent (EVT_TIMER | EVT_NOTIFY_SIGNAL, TPL_CALLBACK, SampleUsbPartner, NULL, &SampleEvent);
-      if (!EFI_ERROR (Status)) {
-        Status = gBS->SetTimer (SampleEvent, TimerPeriodic, EFI_TIMER_PERIOD_MILLISECONDS (250));
-        if (EFI_ERROR (Status)) {
-          gBS->CloseEvent (SampleEvent);
-        }
+    if ((mInitialRole == 0) && UsbPortIsIdle ()) {
+      RequestUsbDualRole ();
+    } else {
+      MuBootLogWrite (L"UCSI skipped: port not idle");
+    }
+    Status = gBS->CreateEvent (EVT_TIMER | EVT_NOTIFY_SIGNAL, TPL_CALLBACK, SampleUsbPartner, NULL, &SampleEvent);
+    if (!EFI_ERROR (Status)) {
+      Status = gBS->SetTimer (SampleEvent, TimerPeriodic, EFI_TIMER_PERIOD_MILLISECONDS (250));
+      if (EFI_ERROR (Status)) {
+        gBS->CloseEvent (SampleEvent);
       }
     }
+    if (EFI_ERROR (Status)) {
+      DEBUG ((DEBUG_WARN, "[Mu] USB role timer failed: %r\n", Status));
+    }
+  }
+  if (FixedPcdGetBool (PcdLogUsbDevices)) {
     LogUsbDevices (NULL, NULL);
     Status = EfiCreateEventReadyToBootEx (TPL_CALLBACK, LogUsbDevices, NULL, &UsbReadyEvent);
     if (EFI_ERROR (Status)) {

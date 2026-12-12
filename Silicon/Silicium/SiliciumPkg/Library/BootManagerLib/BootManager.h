@@ -10,4 +10,10 @@ UnregisterKeyCallback ();
 BOOLEAN
 EnterBootManager ();
 
+BOOLEAN
+UsbPortIsIdle (VOID);
+
+VOID
+RequestUsbDualRole (VOID);
+
 #endif /* _PLATFORM_BOOT_MANAGER_H_ */
