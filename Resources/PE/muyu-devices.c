@@ -12,6 +12,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <wchar.h>
+#include "muyu-calibration.h"
 
 #ifndef _countof
 #define _countof(array) (sizeof(array) / sizeof((array)[0]))
@@ -49,6 +50,7 @@ static wchar_t ports[40];
 static HFONT font;
 static RECT work_area;
 static int band_height;
+static const wchar_t touch_key[] = L"SYSTEM\\CurrentControlSet\\Services\\nt36xxx\\Parameters";
 
 static BOOL fifo_test(void)
 {
@@ -69,7 +71,7 @@ static DWORD spi_value(const wchar_t *name)
 
 static DWORD touch_value(const wchar_t *name)
 {
-    return driver_value(L"SYSTEM\\CurrentControlSet\\Services\\nt36xxx\\Parameters", name);
+    return driver_value(touch_key, name);
 }
 
 static DWORD save_iort(const wchar_t *volume)
@@ -268,6 +270,12 @@ static void layout(HWND window)
     RECT area;
     if (!SystemParametersInfoW(SPI_GETWORKAREA, 0, &area, 0))
         SetRect(&area, 0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
+    RECT taskbar;
+    HWND tray = FindWindowW(L"Shell_TrayWnd", NULL);
+    if (tray && IsWindowVisible(tray) && GetWindowRect(tray, &taskbar) &&
+        taskbar.left <= area.left && taskbar.right >= area.right &&
+        taskbar.top > area.top && taskbar.bottom >= area.bottom)
+        area.bottom = min(area.bottom, taskbar.top);
     BOOL changed = !EqualRect(&area, &work_area);
     int width = area.right - area.left;
     int height = area.bottom - area.top;
@@ -397,11 +405,12 @@ static void collect_diagnostics(void)
     BOOL test = GetFileAttributesW(L"X:\\Windows\\System32\\muyu-touch-test") != INVALID_FILE_ATTRIBUTES;
     if (fifo_test()) {
         swprintf(diagnostics, _countof(diagnostics),
-            L"THP8 %ls Step=%lu SPI=%08lX Touch=%ls %lu/%lu Err=%08lX Chip=%08lX Ports=%ls FAT32=%ls",
+            L"THP9 %ls Step=%lu SPI=%08lX Touch=%ls %lu/%lu Err=%08lX Chip=%08lX Ports=%ls Cal=%lu FAT32=%ls",
             spi_value(L"GpioSpi") ? L"GPIO SPI" : spi_value(L"DmaBlocked") ? L"DMA off" :
                 (spi_value(L"Mode") & 1) ? L"DMA" : spi,
             spi_value(L"Stage"), spi_value(L"Error"),
-            touch, touch_value(L"Load"), touch_value(L"Stage"), touch_value(L"Error"), touch_value(L"Chip"), ports, log);
+            touch, touch_value(L"Load"), touch_value(L"Stage"), touch_value(L"Error"), touch_value(L"Chip"),
+            ports, touch_value(L"CalApplied"), log);
         return;
     }
     swprintf(diagnostics, _countof(diagnostics), L"%ls   SPI=%ls   Touch=%ls   Ports=%ls   FAT32=%ls",
@@ -499,6 +508,149 @@ static BOOL collect(BOOL include_details)
     return TRUE;
 }
 
+static TouchSample samples[5], pointers[5];
+static TouchMapping mapping;
+static DWORD sample_count;
+static ULONGLONG sample_deadline;
+static const wchar_t *calibration_result;
+
+static BOOL arm_target(DWORD target)
+{
+    return RegSetKeyValueW(HKEY_LOCAL_MACHINE, touch_key, L"CalTarget", REG_DWORD,
+        &target, sizeof(target)) == ERROR_SUCCESS;
+}
+
+static void finish_calibration(HWND window)
+{
+    KillTimer(window, 1);
+    arm_target(0);
+    BOOL valid = sample_count == 5 && (fit_mapping(samples, 0, &mapping) || fit_mapping(samples, 1, &mapping));
+    BOOL saved = valid && RegSetKeyValueW(HKEY_LOCAL_MACHINE, touch_key, L"CalMatrix", REG_BINARY,
+        &mapping, sizeof(mapping)) == ERROR_SUCCESS;
+    calibration_result = saved ? L"校准完成，下一次触摸生效" :
+        sample_count == 5 ? L"校准未通过，保留原坐标" : L"校准已取消，保留原坐标";
+    InvalidateRect(window, NULL, FALSE);
+    UpdateWindow(window);
+    collect(TRUE);
+    size_t used = wcslen(report);
+    for (DWORD index = 0; index < sample_count; ++index) {
+        int length = swprintf(report + used, _countof(report) - used,
+            L"Cal%lu target=%d,%d raw=%d,%d pointer=%d,%d\r\n", index + 1,
+            targets[index].horizontal, targets[index].vertical, samples[index].horizontal,
+            samples[index].vertical, pointers[index].horizontal, pointers[index].vertical);
+        if (length < 0)
+            break;
+        used += length;
+    }
+    swprintf(report + used, _countof(report) - used,
+        L"THP9 CalCount=%lu Fit=%d Saved=%d Half=%d Q16=%d,%d,%d,%d,%d,%d\r\n",
+        sample_count, valid, saved, mapping.swap_halves, mapping.horizontal[0], mapping.horizontal[1],
+        mapping.horizontal[2], mapping.vertical[0], mapping.vertical[1], mapping.vertical[2]);
+    save_snapshot();
+    if (!SetTimer(window, 2, 1800, NULL))
+        DestroyWindow(window);
+}
+
+static LRESULT CALLBACK calibration_proc(HWND window, UINT message, WPARAM param, LPARAM data)
+{
+    if (message == WM_CREATE) {
+        DWORD empty = 0;
+        if (RegSetKeyValueW(HKEY_LOCAL_MACHINE, touch_key, L"CalSample", REG_DWORD,
+                &empty, sizeof(empty)) != ERROR_SUCCESS || !SetTimer(window, 1, 75, NULL) || !arm_target(1))
+            return -1;
+        sample_deadline = GetTickCount64() + 75000;
+        return 0;
+    }
+    if (message == WM_TIMER && param == 2) {
+        DestroyWindow(window);
+        return 0;
+    }
+    if (message == WM_DESTROY) {
+        arm_target(0);
+        return 0;
+    }
+    if (!calibration_result && ((message == WM_KEYDOWN && param == VK_ESCAPE) ||
+        message == WM_CLOSE || message == WM_DISPLAYCHANGE)) {
+        finish_calibration(window);
+        return 0;
+    }
+    if (!calibration_result && message == WM_TIMER && param == 1) {
+        DWORD packed = touch_value(L"CalSample");
+        if ((packed >> 24) == sample_count + 1) {
+            samples[sample_count].horizontal = packed & 4095;
+            samples[sample_count].vertical = (packed >> 12) & 4095;
+            ++sample_count;
+            if (sample_count == 5 || !arm_target(sample_count + 1)) {
+                finish_calibration(window);
+                return 0;
+            }
+            InvalidateRect(window, NULL, FALSE);
+        } else if (GetTickCount64() >= sample_deadline) {
+            finish_calibration(window);
+        }
+        return 0;
+    }
+    if (!calibration_result && sample_count < 5 && (message == WM_POINTERDOWN || message == WM_LBUTTONDOWN)) {
+        pointers[sample_count].horizontal = (short)LOWORD(data);
+        pointers[sample_count].vertical = (short)HIWORD(data);
+        return 0;
+    }
+    if (message == WM_PAINT) {
+        PAINTSTRUCT paint;
+        HDC context = BeginPaint(window, &paint);
+        RECT area;
+        GetClientRect(window, &area);
+        FillRect(context, &area, GetStockObject(BLACK_BRUSH));
+        int size = max(16, area.bottom / 38);
+        HFONT label = CreateFontW(-size, 0, 0, 0, FW_MEDIUM, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+            OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Microsoft YaHei UI");
+        HGDIOBJ previous = SelectObject(context, label);
+        SetBkMode(context, TRANSPARENT);
+        SetTextColor(context, RGB(230, 245, 255));
+        wchar_t text[128];
+        if (calibration_result) {
+            lstrcpynW(text, calibration_result, _countof(text));
+        } else {
+            swprintf(text, _countof(text), L"触摸校准   %lu / 5     单指按住十字中心半秒，再松开", sample_count + 1);
+            int left = MulDiv(targets[sample_count].horizontal, area.right, 3200);
+            int top = MulDiv(targets[sample_count].vertical, area.bottom, 2136);
+            int radius = size * 3 / 2;
+            HPEN pen = CreatePen(PS_SOLID, max(2, size / 10), RGB(65, 226, 186));
+            HGDIOBJ old_pen = SelectObject(context, pen);
+            HGDIOBJ old_brush = SelectObject(context, GetStockObject(NULL_BRUSH));
+            Ellipse(context, left - radius, top - radius, left + radius, top + radius);
+            MoveToEx(context, left - size, top, NULL);
+            LineTo(context, left + size, top);
+            MoveToEx(context, left, top - size, NULL);
+            LineTo(context, left, top + size);
+            SelectObject(context, old_pen);
+            SelectObject(context, old_brush);
+            DeleteObject(pen);
+        }
+        DrawTextW(context, text, -1, &area, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+        SelectObject(context, previous);
+        DeleteObject(label);
+        EndPaint(window, &paint);
+        return 0;
+    }
+    return DefWindowProcW(window, message, param, data);
+}
+
+static void start_calibration(HWND owner)
+{
+    WNDCLASSW type = {0};
+    type.hInstance = GetModuleHandleW(NULL);
+    type.lpfnWndProc = calibration_proc;
+    type.lpszClassName = L"MuyuCalibration";
+    if (!RegisterClassW(&type))
+        return;
+    HWND window = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, type.lpszClassName, L"muyu THP9",
+        WS_POPUP | WS_VISIBLE, 0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN),
+        owner, NULL, type.hInstance, NULL);
+    if (window)
+        SetForegroundWindow(window);
+}
+
 static LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM param, LPARAM data)
 {
     if ((message == WM_TIMER && param == 1) || message == WM_DISPLAYCHANGE ||
@@ -507,8 +659,22 @@ static LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM param, LPA
         return 0;
     }
     if (message == WM_TIMER && param == 2) {
+        static BOOL confirmed;
+        layout(window);
         collect(TRUE);
+        if (!confirmed && calibration_result && touch_value(L"CalApplied") == 1)
+            confirmed = save_snapshot();
         InvalidateRect(window, NULL, FALSE);
+        return 0;
+    }
+    if (message == WM_TIMER && param == 3) {
+        if (GetTickCount64() >= deadline) {
+            KillTimer(window, 3);
+        } else if (touch_value(L"CalibrationVersion") == 1 && touch_value(L"Stage") == 13 &&
+            !touch_value(L"CalApplied") && (FindWindowW(L"Shell_TrayWnd", NULL) || GetTickCount64() + 45000 >= deadline)) {
+            KillTimer(window, 3);
+            start_calibration(window);
+        }
         return 0;
     }
     if (message == WM_PAINT) {
@@ -605,6 +771,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR args, int show
     if (!wcscmp(args, L"--launch")) {
         launch_managers();
         SetTimer(window, 1, 100, NULL);
+        if (fifo_test())
+            SetTimer(window, 3, 1000, NULL);
     }
     ShowWindow(window, SW_SHOWNOACTIVATE);
     SetTimer(window, 2, 3000, NULL);

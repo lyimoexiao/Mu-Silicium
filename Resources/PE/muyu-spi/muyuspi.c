@@ -397,7 +397,8 @@ static void stop_engine(MUYU_SPI *spi)
     if (spi->pins) {
         for (ULONG index = 0; index < spi->pin_count; ++index) {
             ULONG offset = index * PAGE_SIZE;
-            ULONG current = read_reg(spi->pins, offset);
+            ULONG current = spi->use_gpio && spi->stage < 5 ?
+                spi->saved_pins[index] : read_reg(spi->pins, offset);
             if (spi->use_gpio && index && !(spi->saved_pins[index] & PIN_FUNCTION))
                 write_reg(spi->pins, offset + PIN_DATA, spi->saved_outputs[index]);
             write_reg(spi->pins, offset, (current & ~PIN_MASK) | (spi->saved_pins[index] & PIN_MASK));

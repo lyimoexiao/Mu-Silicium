@@ -15,6 +15,7 @@
 #define PIL_INFO_BYTES  200
 #define PIL_ENTRY_SIZE  20
 #define ADSP_BASE       0x9D400000U
+#define ADSP_DTB_BASE   0xA1900000U
 #define ADSP_DTB_END    0xA1980000U
 
 typedef struct {
@@ -24,11 +25,25 @@ typedef struct {
   CHAR16  Partition[32];
   EFI_GUID RootGuid;
   EFI_GUID PartitionGuid;
-  UINT8   Remaining[0x238 - 0xAC];
+  CHAR16  ImagePath[32];
+  UINT32  Subsystem;
+  UINT64  MemoryStart;
+  UINT64  MemorySize;
+  UINT8   ImageLoadInfo;
+  UINT8   Reserved;
+  UINT8   OverrideElfAddr;
+  UINT8   Padding;
+  EFI_GUID ProxyGuid;
+  UINT8   Backup[0x174 - 0x114];
+  CHAR16  PreImage[32];
+  UINT8   Remaining[0x238 - 0x1B4];
 } MU_PIL_CONFIG;
 
 STATIC_ASSERT (sizeof (MU_PIL_CONFIG) == 0x238, "Unexpected PIL config size");
 STATIC_ASSERT (OFFSET_OF (MU_PIL_CONFIG, Partition) == 0x4C, "Unexpected PIL partition offset");
+STATIC_ASSERT (OFFSET_OF (MU_PIL_CONFIG, MemoryStart) == 0xF0, "Unexpected PIL memory offset");
+STATIC_ASSERT (OFFSET_OF (MU_PIL_CONFIG, ProxyGuid) == 0x104, "Unexpected PIL proxy offset");
+STATIC_ASSERT (OFFSET_OF (MU_PIL_CONFIG, PreImage) == 0x174, "Unexpected PIL dependency offset");
 
 typedef struct {
   UINT64     Revision;
@@ -68,18 +83,30 @@ STATIC
 EFI_STATUS
 CheckPilConfig (
   IN MU_PIL *Pil,
-  IN CHAR16 *Name
+  IN BOOLEAN Dtb
   )
 {
+  CHAR16        *Name = Dtb ? L"full_adsp_dtb" : L"full_adsp";
   MU_PIL_CONFIG Config = { 0 };
   EFI_STATUS    Status = Pil->GetConfig (Name, &Config);
 
   if (Status != EFI_SUCCESS) {
     return EFI_NOT_FOUND;
   }
-  if ((StrnCmp (Config.Name, Name, ARRAY_SIZE (Config.Name)) != 0) ||
+  if ((Config.Revision != 5) || (Config.Type != 2) ||
+      (StrnCmp (Config.Name, Name, ARRAY_SIZE (Config.Name)) != 0) ||
       (StrnCmp (Config.Partition, mModemName, ARRAY_SIZE (Config.Partition)) != 0) ||
       !IsZeroGuid (&Config.PartitionGuid) || !IsZeroGuid (&Config.RootGuid)) {
+    return EFI_COMPROMISED_DATA;
+  }
+  if ((Config.Subsystem != (Dtb ? 36U : 1U)) ||
+      (Config.MemoryStart != (Dtb ? ADSP_DTB_BASE : ADSP_BASE)) ||
+      (Config.MemorySize != (Dtb ? 0x80000U : 0x4500000U)) ||
+      (Config.ImageLoadInfo != 1) || (Config.OverrideElfAddr != 1) ||
+      (StrnCmp (Config.ImagePath, Dtb ? L"\\image\\adsp_dtb" : L"\\image\\adsp", ARRAY_SIZE (Config.ImagePath)) != 0) ||
+      (StrnCmp (Config.PreImage, Dtb ? L"" : L"FULL_ADSP_DTB", ARRAY_SIZE (Config.PreImage)) != 0) ||
+      (Dtb ? !IsZeroGuid (&Config.ProxyGuid) : !CompareGuid (&Config.ProxyGuid, &mAdspProxyGuid))) {
+    MuBootLogWrite (L"ADSP image policy mismatch");
     return EFI_COMPROMISED_DATA;
   }
   return EFI_SUCCESS;
@@ -195,10 +222,12 @@ StartUsbAdsp (
     MuBootLogWrite (L"ADSP proxy unavailable");
     return EFI_NOT_READY;
   }
-  Status = CheckPilConfig (Pil, L"FULL_ADSP_DTB");
-  if (!EFI_ERROR (Status)) {
-    Status = CheckPilConfig (Pil, L"FULL_ADSP");
+  Status = CheckPilConfig (Pil, TRUE);
+  if (EFI_ERROR (Status)) {
+    MuBootLogWrite (L"ADSP DTB config mismatch");
+    return Status;
   }
+  Status = CheckPilConfig (Pil, FALSE);
   if (EFI_ERROR (Status)) {
     MuBootLogWrite (L"ADSP config mismatch");
     return Status;
@@ -226,7 +255,7 @@ StartUsbAdsp (
   MuBootLogWrite (L"ADSP loading FULL_ADSP from modem_a");
   Status = CheckPilMemory (Info);
   if (!EFI_ERROR (Status)) {
-    Status = UsbPortIsIdle () ? Pil->ProcessImage (L"FULL_ADSP") : EFI_NOT_READY;
+    Status = UsbPortIsIdle () ? Pil->ProcessImage (L"full_adsp") : EFI_NOT_READY;
   }
   if (Installed && EFI_ERROR (gBS->UninstallProtocolInterface (Volume, &mPartitionRecordGuid, &mModemRecord))) {
     MuBootLogWrite (L"ADSP partition record still in use");

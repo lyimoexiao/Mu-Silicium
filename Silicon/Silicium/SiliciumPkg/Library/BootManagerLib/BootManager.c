@@ -602,7 +602,7 @@ PlatformBootManagerAfterConsole ()
   if (FixedPcdGetBool (PcdLogUsbDevices)) {
     CHAR16 Message[64];
 
-    MuBootLogWrite (L"USB THP8");
+    MuBootLogWrite (L"USB THP9");
     UnicodeSPrint (Message, sizeof (Message), L"EFI IORT export=%r", MuBootLogSaveIort ());
     MuBootLogWrite (Message);
   }
