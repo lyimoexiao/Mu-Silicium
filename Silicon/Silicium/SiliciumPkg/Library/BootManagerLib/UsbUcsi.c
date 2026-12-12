@@ -221,6 +221,8 @@ ConfigureUcsi (
   if (!EFI_ERROR (Status) && !Open) {
     MuBootLogWrite (L"UCSI connecting PMIC_RTR_ADSP_APPS");
     Status = Link->Connect ();
+    UnicodeSPrint (Message, sizeof (Message), L"UCSI PMIC Connect=%r", Status);
+    MuBootLogWrite (Message);
     if (!EFI_ERROR (Status)) {
       Status = Link->IsOpen (&Open);
     }
@@ -228,6 +230,7 @@ ConfigureUcsi (
   if (EFI_ERROR (Status) || !Open) {
     return EFI_ERROR (Status) ? Status : EFI_NOT_READY;
   }
+  MuBootLogWrite (L"UCSI reading version");
   Status = Link->Read (&Data, sizeof (State));
   if (EFI_ERROR (Status)) {
     return Status;

@@ -272,8 +272,18 @@ the vendor polling path. If the source is re-enabled, the handler masks
 it before EOI. An existing handler or a failed mask check skips GLINK.
 The handler leaves IPCC messages for the vendor transport.
 
-Start with the port empty. Check for `USB THP6.1`, `UCSI IPCC IRQ=105
-Poll=Success`, `UCSI GLINK` and `UCSI DRP` in `muyu-boot.log`. The `IPCC`
+THP6.2 bounds polling in the muyu `PmicGlinkDxe` driver. Five loops
+compare byte counters against 999, so they can wrap indefinitely when
+the remote endpoint stays silent. The platform pre-build step verifies
+the original driver's SHA-256 and changes the retry comparisons in a
+build copy. Link, channel, transmit and response waits each allow 100
+polls with a 10 ms stall on retry. This also shortens the separate
+32-bit response loop. The vendor error paths remain intact. If the
+connection fails, the boot manager skips UCSI and proceeds to the menu.
+
+Start with the port empty. Check for `USB THP6.2`, `UCSI IPCC IRQ=105
+Poll=Success`, `UCSI GLINK`, `UCSI PMIC Connect` when opening a new
+channel, `UCSI reading version` and `UCSI DRP` in `muyu-boot.log`. The `IPCC`
 counter records handler invocations. Zero is expected if the source
 remained masked. Attach the hub at BootMenu and compare `TypeC Ready`,
 `Vbus` and USB interface counts. Successful command completion alone

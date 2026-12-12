@@ -80,7 +80,11 @@
   INF Binaries/muyu/QcomPkg/Drivers/ChargerExDxe/ChargerExDxe.inf
   INF Binaries/muyu/QcomPkg/Drivers/IPCCDxe/IPCCDxe.inf
   INF Binaries/muyu/QcomPkg/Drivers/Smp2pDxe/Smp2pDxe.inf
-  INF Binaries/muyu/QcomPkg/Drivers/PmicGlinkDxe/PmicGlinkDxe.inf
+  FILE DRIVER = 6D4A9CF7-CC0C-42B0-AA89-F6A6A8D99273 {
+    SECTION DXE_DEPEX = Binaries/muyu/QcomPkg/Drivers/PmicGlinkDxe/PmicGlinkDxe.depex
+    SECTION PE32 = Build/muyuPkg/PmicGlinkDxe.efi
+    SECTION UI = "PmicGlinkDxe"
+  }
   INF Binaries/muyu/QcomPkg/Drivers/QcomChargerDxe/QcomChargerDxeLA.inf
   INF Binaries/muyu/QcomPkg/Drivers/UsbPwrCtrlDxe/UsbPwrCtrlDxe.inf
   INF Binaries/muyu/QcomPkg/Drivers/TsensDxe/TsensDxe.inf

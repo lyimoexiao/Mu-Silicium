@@ -42,7 +42,7 @@ OpenPeRoot (
     return Status;
   }
 
-  DEBUG ((EFI_D_WARN, "[MuLog] SimpleFileSystem handles: %u\n", HandleCount));
+  DEBUG ((DEBUG_VERBOSE, "[MuLog] SimpleFileSystem handles: %u\n", HandleCount));
 
   for (Index = 0; Index < HandleCount; Index++) {
     Status = gBS->HandleProtocol (
@@ -69,14 +69,16 @@ OpenPeRoot (
                        0
                        );
     if (!EFI_ERROR (Status)) {
-      DEBUG ((EFI_D_WARN, "[MuLog] PE volume found at handle %u\n", Index));
+      DEBUG ((DEBUG_VERBOSE, "[MuLog] PE volume found at handle %u\n", Index));
       File->Close (File);
       *Root = Volume;
       FreePool (Handles);
       return EFI_SUCCESS;
     }
 
-    DEBUG ((EFI_D_WARN, "[MuLog] Open boot.wim[%u] failed: %r\n", Index, Status));
+    if (Status != EFI_NOT_FOUND) {
+      DEBUG ((EFI_D_WARN, "[MuLog] Open boot.wim[%u] failed: %r\n", Index, Status));
+    }
     Volume->Close (Volume);
   }
 
@@ -97,6 +99,7 @@ MuBootLogWrite (
   UINTN              Size;
   CHAR16             Bom;
 
+  DEBUG ((EFI_D_WARN, "[MuLog] %s\n", Message));
   Status = OpenPeRoot (&Root);
   if (EFI_ERROR (Status)) {
     DEBUG ((EFI_D_WARN, "[MuLog] OpenPeRoot failed: %r\n", Status));

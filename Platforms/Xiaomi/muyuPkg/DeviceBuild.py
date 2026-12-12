@@ -8,6 +8,7 @@ import logging
 import os
 import uuid
 
+from hashlib import sha256
 from io import StringIO
 from pathlib import Path
 
@@ -19,6 +20,26 @@ from edk2toolext.invocables.edk2_setup import (RequiredSubmodule, SetupSettingsM
 from edk2toolext.invocables.edk2_update import UpdateSettingsManager
 from edk2toolext.invocables.edk2_parse import ParseSettingsManager
 from edk2toollib.utility_functions import RunCmd
+
+
+def prepare_pmic_glink(workspace: Path):
+    source = workspace / "Binaries/muyu/QcomPkg/Drivers/PmicGlinkDxe/PmicGlinkDxe.efi"
+    image = bytearray(source.read_bytes())
+    if sha256(image).hexdigest() != "e750298d3a5019d8dfb72a41cd2188298f5847af457d6b32af62c97ffdcced14":
+        raise ValueError("Unexpected muyu PmicGlinkDxe revision")
+
+    poll_limit = 100
+    for offset in (0x1F5C, 0x20F8, 0x2324, 0x2770, 0x2848, 0x2984):
+        if image[offset:offset + 4] != bytes.fromhex("089d0f71"):
+            raise ValueError(f"Unexpected GLINK poll comparison at {offset:#x}")
+        compare = 0x71000108 | ((poll_limit - 1) << 10)
+        image[offset:offset + 4] = compare.to_bytes(4, "little")
+
+    output = workspace / "Build/muyuPkg/PmicGlinkDxe.efi"
+    output.parent.mkdir(parents=True, exist_ok=True)
+    if not output.exists() or output.read_bytes() != image:
+        output.write_bytes(image)
+
 
 # ####################################################################################### #
 #                                Common Configuration                                     #
@@ -164,6 +185,7 @@ class PlatformBuilder (UefiBuilder, BuildSettingsManager):
         return 0
 
     def PlatformPreBuild (self):
+        prepare_pmic_glink(Path(self.GetWorkspaceRoot()))
         return 0
 
     def PlatformPostBuild (self):
