@@ -67,8 +67,7 @@ def system_files(wim: Path) -> dict[str, str]:
     return {path.casefold(): path for path in paths}
 
 
-def restore_drivers(wim: Path, stage: Path) -> list[Path]:
-    files = system_files(wim)
+def restore_drivers(wim: Path, stage: Path, files: dict[str, str]) -> list[Path]:
     restored = []
     for name in ("storufs", "ufxsynopsys"):
         if f"windows/system32/drivers/{name}.sys" in files:
@@ -114,21 +113,35 @@ def main() -> int:
     parser.add_argument("--work", type=Path, default=REPO / "pe-work")
     parser.add_argument("--monitor", type=Path, default=REPO / "pe-work" / MONITOR)
     parser.add_argument("--touch-test", action="store_true",
-                        help="load qcspi and poll the NT36532E in a separate test PE")
+                        help="load SPI and poll the NT36532E in a separate test PE")
+    parser.add_argument("--fifo-test", type=Path, metavar="PACKAGE",
+                        help="use the signed muyuspi directory instead of qcspi8280")
     args = parser.parse_args()
 
     if not WIMLIB.is_file():
         raise SystemExit(f"wimlib-imagex not found at {WIMLIB}")
     if not args.wim.is_file():
         raise SystemExit(f"WIM not found: {args.wim}")
+    if args.fifo_test and not args.touch_test:
+        parser.error("--fifo-test requires --touch-test")
+    spi = "muyuspi" if args.fifo_test else "qcspi8280"
+    files = system_files(args.wim)
+    store = "windows/system32/driverstore/filerepository/"
+    if not args.fifo_test and any(path.startswith(store + "muyuspi.inf_") for path in files):
+        raise SystemExit("Use a clean source WIM or remove the offline muyuspi package with DISM first")
+    if args.fifo_test and any(path.startswith(store + "qcspi8280.inf_") for path in files):
+        raise SystemExit("Remove the offline qcspi8280 package from the test copy with DISM first")
     if args.touch_test:
         if args.in_place or args.out.resolve() == args.wim.resolve():
             raise SystemExit("The touch test requires a separate output WIM")
-        for package in ("qcspi8280", "nt36xxx"):
+        for package in (spi, "nt36xxx"):
+            root = args.fifo_test if package == "muyuspi" else args.drivers / package
             for extension in ("sys", "cat", "inf"):
-                path = args.drivers / package / f"{package}.{extension}"
+                path = root / f"{package}.{extension}"
                 if not path.is_file():
                     raise SystemExit(f"Test package is missing {path}")
+        if args.fifo_test and not (args.fifo_test / "uke-LICENSE.txt").is_file():
+            raise SystemExit("Missing uke-LICENSE.txt. Use the package built by build_muyu_spi.ps1")
     if not args.monitor.is_file():
         raise SystemExit("Build the ARM64 monitor with tools/build_muyu_devices.ps1 first")
     with args.monitor.open("rb") as monitor:
@@ -177,23 +190,34 @@ def main() -> int:
     system = target_pecmd.parent
     (system / INIT_NAME).write_text(args.init.read_text(encoding="ascii"), encoding="ascii", newline="\r\n")
     shutil.copy2(args.monitor, system / MONITOR)
-    additions = [target_pecmd, system / INIT_NAME, system / MONITOR, *restore_drivers(out, stage)]
-    marker = system / "muyu-touch-test"
-    if args.touch_test:
-        marker.write_bytes(b"NT36532E THP\r\n")
-        additions.append(marker)
+    additions = [target_pecmd, system / INIT_NAME, system / MONITOR, *restore_drivers(out, stage, files)]
+    removals = []
+    for name, enabled in (("muyu-touch-test", args.touch_test), ("muyu-spi-fifo", args.fifo_test)):
+        if enabled:
+            marker = system / name
+            marker.write_bytes(b"NT36532E THP\r\n")
+            additions.append(marker)
+        elif f"windows/system32/{name}" in files:
+            removals.append(f'delete "\\Windows\\System32\\{name}"')
     have_drivers = args.drivers.is_dir() and any(args.drivers.iterdir())
     if have_drivers:
-        shutil.copytree(args.drivers, stage / "Drivers")
+        excluded = ["muyuspi"]
+        if args.fifo_test:
+            excluded.append("qcspi8280")
+        shutil.copytree(args.drivers, stage / "Drivers", ignore=shutil.ignore_patterns(*excluded))
+        if args.fifo_test:
+            package = stage / "Drivers" / spi
+            package.mkdir()
+            for name in ("muyuspi.sys", "muyuspi.cat", "muyuspi.inf", "uke-LICENSE.txt"):
+                shutil.copy2(args.fifo_test / name, package / name)
+        removals += [f'delete --force --recursive "\\Drivers\\{name}"' for name in excluded]
     else:
         print(f"warning: no driver packages in {args.drivers}; skipping X:\\Drivers")
 
     commands = args.work / "wimlib-commands.txt"
-    add_commands = [
+    add_commands = removals + [
         f'add "{path}" "\\{path.relative_to(stage)}"' for path in additions
     ]
-    if not args.touch_test and "windows/system32/muyu-touch-test" in system_files(out):
-        add_commands.append(r'delete "\Windows\System32\muyu-touch-test"')
     if have_drivers:
         add_commands.append(f'add "{stage / "Drivers"}" "\\Drivers"')
     commands.write_text("\n".join(add_commands) + "\n", encoding="utf-8")
@@ -213,7 +237,7 @@ def main() -> int:
     print("verify with:")
     print(
         f'  {WIMLIB} dir "{out}" 1 '
-        "--path=Drivers/qcspi8280"
+        f"--path=Drivers/{spi}"
     )
     return 0
 

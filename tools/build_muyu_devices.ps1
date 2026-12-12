@@ -10,7 +10,7 @@ if (!$OutDir) { $OutDir = Join-Path $repo 'pe-work' }
 $OutDir = (New-Item -ItemType Directory -Path $OutDir -Force).FullName
 $source = Join-Path $repo 'Resources\PE\muyu-devices.c'
 $flags = @('-std=c11', '-O2', '-s', '-municode', '-Wl,--subsystem,windows',
-    '-Wall', '-Werror', $source, '-lcfgmgr32', '-luser32', '-lgdi32')
+    '-Wall', '-Werror', $source, '-lcfgmgr32', '-luser32', '-lgdi32', '-ladvapi32')
 & $Zig cc -target aarch64-windows-gnu @flags -o "$OutDir\muyu-devices.exe"
 if ($LASTEXITCODE) { throw 'ARM64 device monitor build failed' }
 if ($CheckHost) {

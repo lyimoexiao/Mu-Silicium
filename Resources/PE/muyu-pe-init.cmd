@@ -11,6 +11,8 @@ if "%~1"=="" (
 )
 
 :inventory
+set "SPIPKG=qcspi8280"
+if exist "%SystemRoot%\System32\muyu-spi-fifo" set "SPIPKG=muyuspi"
 if "%~1"=="" if exist "%SystemRoot%\System32\muyu-touch-test" call :touchtest
 rem Locate the FAT32 PE volume by looking for the boot.wim that UEFI booted.
 set "LOG=X:\muyu-pe.log"
@@ -19,11 +21,11 @@ for %%D in (C D E F G H I J K L M N O P Q R S T U V W Y Z) do (
 )
 
 if /i "%~1"=="spi" (
-  call :load qcspi8280
+  call :load !SPIPKG!
   exit /b !errorlevel!
 )
 if /i "%~1"=="touch" (
-  call :load qcspi8280
+  call :load !SPIPKG!
   if errorlevel 1 exit /b !errorlevel!
   call :load nt36xxx
   exit /b !errorlevel!
@@ -55,8 +57,8 @@ exit /b 0
 
 :touchtest
 set "LOG=X:\muyu-load.log"
-echo ===== muyu THP2 %DATE% %TIME% =====>"%LOG%"
-call :bind spi qcspi8280
+echo ===== muyu %SPIPKG% %DATE% %TIME% =====>"%LOG%"
+call :bind spi %SPIPKG%
 if errorlevel 1 (
   >X:\muyu-touch.txt echo skip
   echo SPI4 did not start, skipping touch>>"%LOG%"

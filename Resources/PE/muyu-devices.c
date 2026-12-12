@@ -50,6 +50,19 @@ static HFONT font;
 static RECT work_area;
 static int band_height;
 
+static BOOL fifo_test(void)
+{
+    return GetFileAttributesW(L"X:\\Windows\\System32\\muyu-spi-fifo") != INVALID_FILE_ATTRIBUTES;
+}
+
+static DWORD spi_value(const wchar_t *name)
+{
+    DWORD value = 0, length = sizeof(value);
+    RegGetValueW(HKEY_LOCAL_MACHINE, L"SYSTEM\\CurrentControlSet\\Services\\muyuspi\\Parameters",
+        name, RRF_RT_REG_DWORD | RRF_ZEROONFAILURE, NULL, &value, &length);
+    return value;
+}
+
 static BOOL append_snapshot(const wchar_t *volume, DWORD *error)
 {
     wchar_t path[MAX_PATH], filesystem[32];
@@ -101,12 +114,24 @@ static BOOL append_snapshot(const wchar_t *volume, DWORD *error)
     return saved;
 }
 
+static void log_status(DWORD error)
+{
+    HANDLE result = CreateFileW(L"X:\\muyu-log-status", GENERIC_WRITE, FILE_SHARE_READ,
+        NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (result != INVALID_HANDLE_VALUE) {
+        DWORD written;
+        WriteFile(result, &error, sizeof(error), &written, NULL);
+        CloseHandle(result);
+    }
+}
+
 static BOOL save_snapshot(void)
 {
     wchar_t volume[MAX_PATH];
     DWORD error = ERROR_NOT_FOUND;
-    BOOL saved = FALSE;
-    HANDLE search = FindFirstVolumeW(volume, _countof(volume));
+    log_status(ERROR_IO_PENDING);
+    BOOL saved = append_snapshot(L"\\\\?\\GLOBALROOT\\Device\\Harddisk0\\Partition33\\", &error);
+    HANDLE search = saved ? INVALID_HANDLE_VALUE : FindFirstVolumeW(volume, _countof(volume));
     if (search != INVALID_HANDLE_VALUE) {
         do {
             saved = append_snapshot(volume, &error);
@@ -117,15 +142,7 @@ static BOOL save_snapshot(void)
         swprintf(volume, _countof(volume), L"\\\\?\\GLOBALROOT\\Device\\HarddiskVolume%u\\", number);
         saved = append_snapshot(volume, &error);
     }
-    HANDLE result = CreateFileW(L"X:\\muyu-log-status", GENERIC_WRITE, FILE_SHARE_READ,
-        NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
-    if (result != INVALID_HANDLE_VALUE) {
-        DWORD written;
-        if (saved)
-            error = ERROR_SUCCESS;
-        WriteFile(result, &error, sizeof(error), &written, NULL);
-        CloseHandle(result);
-    }
+    log_status(saved ? ERROR_SUCCESS : error);
     return saved;
 }
 
@@ -316,7 +333,9 @@ static void collect_diagnostics(void)
     if (result != INVALID_HANDLE_VALUE) {
         DWORD error, length;
         if (ReadFile(result, &error, sizeof(error), &length, NULL) && length == sizeof(error)) {
-            if (error)
+            if (error == ERROR_IO_PENDING)
+                lstrcpyW(log, L"scan");
+            else if (error)
                 swprintf(log, _countof(log), L"E%lu", error);
             else
                 lstrcpyW(log, L"OK");
@@ -324,6 +343,12 @@ static void collect_diagnostics(void)
         CloseHandle(result);
     }
     BOOL test = GetFileAttributesW(L"X:\\Windows\\System32\\muyu-touch-test") != INVALID_FILE_ATTRIBUTES;
+    if (fifo_test()) {
+        swprintf(diagnostics, _countof(diagnostics),
+            L"THP3 SPI=%ls Step=%lu Rev=%04lX Err=%08lX Touch=%ls Ports=%ls FAT32=%ls",
+            spi, spi_value(L"Stage"), spi_value(L"Revision") & 0xffff, spi_value(L"Error"), touch, ports, log);
+        return;
+    }
     swprintf(diagnostics, _countof(diagnostics), L"%ls   SPI=%ls   Touch=%ls   Ports=%ls   FAT32=%ls",
         test ? L"THP2" : L"Base", spi, touch, ports, log);
 }
@@ -396,7 +421,12 @@ static BOOL collect(BOOL include_details)
     }
     if (include_details) {
         collect_diagnostics();
-        swprintf(report + used, _countof(report) - used, L"%ls\r\n", diagnostics);
+        if (fifo_test())
+            swprintf(report + used, _countof(report) - used,
+                L"%ls\r\nCoreHz=%lu Depth=%08lX Interface=%08lX Irq=%08lX\r\n", diagnostics,
+                spi_value(L"CoreHz"), spi_value(L"Depth"), spi_value(L"Interface"), spi_value(L"Irq"));
+        else
+            swprintf(report + used, _countof(report) - used, L"%ls\r\n", diagnostics);
     }
     return TRUE;
 }
@@ -461,6 +491,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR args, int show
     (void)show;
     if (!wcscmp(args, L"--wait-spi") || !wcscmp(args, L"--wait-touch")) {
         BOOL spi = !wcscmp(args, L"--wait-spi");
+        const wchar_t *service = spi ? (fifo_test() ? L"muyuspi" : L"qcspi") : L"nt36xxx";
         int result = 1;
         for (unsigned attempt = 0; attempt < 20; ++attempt) {
             if (collect(FALSE)) {
@@ -468,7 +499,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR args, int show
                     DeviceGroup *group = &groups[index];
                     if (wcscmp(group->label, spi ? L"SPI4" : L"Touch"))
                         continue;
-                    if (group->started && !_wcsicmp(group->driver, spi ? L"qcspi" : L"nt36xxx"))
+                    if (group->started && !_wcsicmp(group->driver, service))
                         return 0;
                     result = group->present && wcscmp(group->driver, L"(none)") ? 2 : 1;
                 }
@@ -479,8 +510,9 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR args, int show
     }
     if (!wcscmp(args, L"--report") || !wcscmp(args, L"--save-report")) {
         collect(TRUE);
+        BOOL failed = !wcscmp(args, L"--save-report") && !save_snapshot();
         fputws(report, stdout);
-        return !wcscmp(args, L"--save-report") && !save_snapshot();
+        return failed;
     }
     SetProcessDPIAware();
     WNDCLASSW type = {0};
