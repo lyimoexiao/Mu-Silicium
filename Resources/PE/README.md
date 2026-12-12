@@ -92,6 +92,28 @@ stores. Give the test image its own BCD entry with both `device` and
 `osdevice` pointing to its WIM. Enable test signing only for that entry.
 Keep the original WIM and default entry available for recovery.
 
+When reusing a test entry, use BCDEdit to encode both RAM disk paths.
+Replacing the UTF-16 filename in a BCD blob leaves stale length fields
+when the name grows, as it did from `muyu-thp9.wim` to `muyu-thp10.wim`.
+BCDEdit could not enumerate that loader even though both filenames
+appeared in the store. The new EFI then ran with a THP9 PE.
+
+In an elevated PowerShell session, use a local copy of the tablet BCD
+and the identifier of the **test loader** already in that copy.
+`$entry` is the loader GUID and `$options` is the GUID following the
+comma in a working RAM disk entry on the same media.
+
+```powershell
+.\tools\set_muyu_pe_ramdisk.ps1 -Store pe-work\BCD.input -Entry $entry `
+    -RamdiskOptions $options -WimName muyu-thp10.wim -Output pe-work\BCD.checked
+```
+
+The tool checks the SDI reference, sets both paths in a temporary copy
+and verifies that BCDEdit can read them back. It creates a new output
+file and preserves the boot order, one-time selection and signing settings.
+Keep the WIM in `\sources` on the PE volume. Check the version in the
+new `muyu-pe.log` records separately from the EFI version in `muyu-boot.log`.
+
 Use DISM from an elevated PowerShell session to register the two packages
 in the test image's DriverStore before PnP starts. Use an empty mount
 directory. If either installation fails, unmount with `/Discard`.
@@ -260,25 +282,25 @@ helper files against the pinned revision and includes their license.
 git clone https://github.com/MuxYang/uke-woa-repository.git pe-work/uke-ref
 git -C pe-work/uke-ref checkout --detach 7051f4a6b0376fd01fc9b2f9d90ec65c7d826060
 .\tools\build_muyu_spi.ps1 -LlvmBin $llvm -Wdk $wdk -Reference pe-work/uke-ref `
-    -OutDir pe-work/thp9 -SignThumbprint $thumbprint
+    -OutDir pe-work/thp10 -SignThumbprint $thumbprint
 .\tools\build_muyu_touch.ps1 -LlvmBin $llvm -Wdk $wdk -Firmware $firmware `
-    -OutDir pe-work/thp9/drivers/nt36xxx -SignThumbprint $thumbprint
-.\tools\build_muyu_devices.ps1 -Zig zig -OutDir pe-work/thp9 -CheckHost
+    -OutDir pe-work/thp10/drivers/nt36xxx -SignThumbprint $thumbprint
+.\tools\build_muyu_devices.ps1 -Zig zig -OutDir pe-work/thp10 -CheckHost
 ```
 
 Use the DISM procedure above to install both new packages in a test copy
-of the image. After committing the copy to `pe-work/thp9/serviced.wim`, run
+of the image. After committing the copy to `pe-work/thp10/serviced.wim`, run
 
 ```powershell
-python tools/pe_patch.py --wim pe-work/thp9/serviced.wim --out pe-work/thp9/muyu-thp9.wim `
-    --work pe-work/thp9/overlay --monitor pe-work/thp9/muyu-devices.exe `
-    --drivers pe-work/thp9/drivers --touch-test --fifo-test pe-work/thp9/muyuspi
+python tools/pe_patch.py --wim pe-work/thp10/serviced.wim --out pe-work/thp10/muyu-thp10.wim `
+    --work pe-work/thp10/overlay --monitor pe-work/thp10/muyu-devices.exe `
+    --drivers pe-work/thp10/drivers --touch-test --fifo-test pe-work/thp10/muyuspi
 ```
 
 Use a clean PECMD image with the test certificate installed. Set `$firmware`
 to the Tianma firmware path. The two packages are
-`pe-work/thp9/muyuspi/muyuspi.inf` and
-`pe-work/thp9/drivers/nt36xxx/nt36xxx.inf`. If starting from a copy of
+`pe-work/thp10/muyuspi/muyuspi.inf` and
+`pe-work/thp10/drivers/nt36xxx/nt36xxx.inf`. If starting from a copy of
 a previous test, identify and remove both older SPI and touch packages
 by their published OEM names in that copy first.
 The patcher updates the `X:\Drivers` fallback packages
