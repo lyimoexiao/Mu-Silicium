@@ -600,7 +600,7 @@ PlatformBootManagerAfterConsole ()
   PrintLastBootStage ();
   SetBootStage (L"BootManagerAfterConsole");
   if (FixedPcdGetBool (PcdLogUsbDevices)) {
-    MuBootLogWrite (L"USB THP6");
+    MuBootLogWrite (L"USB THP6.1");
   }
   if (FixedPcdGetBool (PcdUseUsbTypeCPartner)) {
     EFI_EVENT SampleEvent;

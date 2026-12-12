@@ -19,6 +19,7 @@
 
 [Packages]
   MdePkg/MdePkg.dec
+  EmbeddedPkg/EmbeddedPkg.dec
   PcBdsPkg/PcBdsPkg.dec
   MsCorePkg/MsCorePkg.dec
   MsGraphicsPkg/MsGraphicsPkg.dec
@@ -49,6 +50,7 @@
   gSiliciumPkgTokenSpaceGuid.PcdLogUsbDevices
   gSiliciumPkgTokenSpaceGuid.PcdUseUsbTypeCPartner
   gSiliciumPkgTokenSpaceGuid.PcdUsbSpmiArbiterBase
+  gSiliciumPkgTokenSpaceGuid.PcdUsbGlinkInterrupt
 
 [Guids]
   gSiliciumPkgTokenSpaceGuid
@@ -61,3 +63,4 @@
   gEfiSimpleTextInputExProtocolGuid
   gEfiUsb2HcProtocolGuid
   gEfiUsbIoProtocolGuid
+  gHardwareInterruptProtocolGuid

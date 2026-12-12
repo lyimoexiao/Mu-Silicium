@@ -52,6 +52,7 @@
   gSiliciumPkgTokenSpaceGuid.PcdLogUsbDevices|FALSE|BOOLEAN|0x0000A601
   gSiliciumPkgTokenSpaceGuid.PcdUseUsbTypeCPartner|FALSE|BOOLEAN|0x0000A602
   gSiliciumPkgTokenSpaceGuid.PcdUsbSpmiArbiterBase|0|UINT32|0x0000A603
+  gSiliciumPkgTokenSpaceGuid.PcdUsbGlinkInterrupt|0|UINT32|0x0000A604
 
   #
   # SMBIOS

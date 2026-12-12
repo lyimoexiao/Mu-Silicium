@@ -264,8 +264,20 @@ before each command. The firmware never forces VBUS. A PC connection
 at boot skips this negotiation for the entire boot. For a host test,
 disconnect the PC before starting the tablet. If a detached start stalls,
 try a boot with the PC connected and retrieve `muyu-boot.log` via Mass Storage.
-Look for `USB THP6`, `UCSI GLINK`, `UCSI DRP` and `TypeC Ready`.
-Successful command completion alone does not prove a hub has power.
+
+THP6.1 handles the muyu IPCC interrupt before starting GLINK. The device
+tree routes IPCC to level-high SPI 229 (GIC ID `0x105`). The firmware
+registers a handler, masks this source and checks its state before using
+the vendor polling path. If the source is re-enabled, the handler masks
+it before EOI. An existing handler or a failed mask check skips GLINK.
+The handler leaves IPCC messages for the vendor transport.
+
+Start with the port empty. Check for `USB THP6.1`, `UCSI IPCC IRQ=105
+Poll=Success`, `UCSI GLINK` and `UCSI DRP` in `muyu-boot.log`. The `IPCC`
+counter records handler invocations. Zero is expected if the source
+remained masked. Attach the hub at BootMenu and compare `TypeC Ready`,
+`Vbus` and USB interface counts. Successful command completion alone
+does not prove a hub has power.
 
 Windows USB-C role switching remains experimental. The Android DTS connects
 the USB controller to UCSI over PMIC GLINK. The `zeroHYH/muyu-mainline`

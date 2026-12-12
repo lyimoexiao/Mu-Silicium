@@ -2,8 +2,10 @@
 #include <Library/DxeServicesLib.h>
 #include <Library/MemoryAllocationLib.h>
 #include <Library/MuBootLog.h>
+#include <Library/PcdLib.h>
 #include <Library/PrintLib.h>
 #include <Library/UefiBootServicesTableLib.h>
+#include <Protocol/HardwareInterrupt.h>
 
 #include "BootManager.h"
 
@@ -44,6 +46,54 @@ STATIC EFI_GUID mGlinkDriver = { 0x7942a7eb, 0xb7d5, 0x4e2e, { 0xb9, 0x08, 0x83,
 STATIC EFI_GUID mGlinkDependency = { 0x52858ad7, 0x8b16, 0x4137, { 0x9c, 0x64, 0xdf, 0xe0, 0x4d, 0x94, 0x2e, 0x80 } };
 STATIC EFI_GUID mGlinkProtocol = { 0x3bfcf64d, 0x00cd, 0x41cb, { 0xbe, 0xa5, 0xa7, 0x6c, 0x3a, 0x24, 0x3d, 0xed } };
 STATIC EFI_GUID mPmicGlinkProtocol = { 0x7429eb07, 0xf2e3, 0x4a6b, { 0xaa, 0x96, 0xc9, 0x09, 0xcd, 0x95, 0x6e, 0xf7 } };
+
+STATIC EFI_HARDWARE_INTERRUPT_PROTOCOL *mInterrupt;
+STATIC volatile UINT32 mIpccInterrupts;
+
+STATIC
+VOID
+EFIAPI
+IpccInterrupt (
+  IN HARDWARE_INTERRUPT_SOURCE Source,
+  IN EFI_SYSTEM_CONTEXT        Context
+  )
+{
+  mInterrupt->DisableInterruptSource (mInterrupt, Source);
+  mIpccInterrupts++;
+  mInterrupt->EndOfInterrupt (mInterrupt, Source);
+}
+
+STATIC
+EFI_STATUS
+PrepareIpccPolling (
+  VOID
+  )
+{
+  HARDWARE_INTERRUPT_SOURCE Source = FixedPcdGet32 (PcdUsbGlinkInterrupt);
+  EFI_STATUS                Status;
+  BOOLEAN                   Enabled = TRUE;
+
+  if (Source < 32) {
+    return EFI_UNSUPPORTED;
+  }
+  Status = gBS->LocateProtocol (&gHardwareInterruptProtocolGuid, NULL, (VOID **)&mInterrupt);
+  if (EFI_ERROR (Status)) {
+    return Status;
+  }
+  Status = mInterrupt->RegisterInterruptSource (mInterrupt, Source, IpccInterrupt);
+  if (EFI_ERROR (Status)) {
+    return Status;
+  }
+  Status = mInterrupt->DisableInterruptSource (mInterrupt, Source);
+  if (EFI_ERROR (Status)) {
+    return Status;
+  }
+  Status = mInterrupt->GetInterruptSourceState (mInterrupt, Source, &Enabled);
+  if (EFI_ERROR (Status)) {
+    return Status;
+  }
+  return Enabled ? EFI_DEVICE_ERROR : EFI_SUCCESS;
+}
 
 STATIC
 EFI_STATUS
@@ -233,13 +283,19 @@ RequestUsbDualRole (
     MuBootLogWrite (L"UCSI PMIC GLINK protocol unavailable");
     return;
   }
+  Status = PrepareIpccPolling ();
+  UnicodeSPrint (Message, sizeof (Message), L"UCSI IPCC IRQ=%x Poll=%r", FixedPcdGet32 (PcdUsbGlinkInterrupt), Status);
+  MuBootLogWrite (Message);
+  if (EFI_ERROR (Status)) {
+    return;
+  }
   MuBootLogWrite (L"UCSI loading GLINK");
   Status = StartGlink ();
   UnicodeSPrint (Message, sizeof (Message), L"UCSI GLINK=%r", Status);
   MuBootLogWrite (Message);
   if (!EFI_ERROR (Status) && UsbPortIsIdle ()) {
     Status = ConfigureUcsi (Link);
-    UnicodeSPrint (Message, sizeof (Message), L"UCSI DRP=%r", Status);
+    UnicodeSPrint (Message, sizeof (Message), L"UCSI DRP=%r IPCC=%u", Status, mIpccInterrupts);
     MuBootLogWrite (Message);
   }
 }
