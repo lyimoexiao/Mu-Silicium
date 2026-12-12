@@ -1,0 +1,27 @@
+[Version]
+Signature = "$WINDOWS NT$"
+Class = Extension
+ClassGuid = {e2f84ce7-8efa-411c-aa69-97454ca4cb57}
+Provider = %Provider%
+ExtensionId = {881b76b6-a7c5-4f67-815e-242bf554a69d}
+DriverVer = 12/12/2026,1.0.0.0
+CatalogFile = muyu-usb-host.cat
+PnpLockdown = 1
+
+[Manufacturer]
+%Provider% = Models,NTarm64
+
+[Models.NTarm64]
+%Description% = HostMode,ACPI\QCOM0497
+
+[HostMode.NT]
+
+[HostMode.NT.HW]
+AddReg = HostMode.Settings
+
+[HostMode.Settings]
+HKR,,RoleSwitchMode,0x00010001,1
+
+[Strings]
+Provider = "Mu-Silicium"
+Description = "muyu USB host test"

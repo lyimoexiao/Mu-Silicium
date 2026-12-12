@@ -9,8 +9,8 @@ for %%D in (C D E F G H I J K L M N O P Q R S T U V W Y Z) do (
 
 echo ===== muyu PE init %DATE% %TIME% =====>>"%LOG%"
 
-echo [1] load bus driver packages>>"%LOG%"
-for %%N in (qcspi8280 qcuart8280) do (
+echo [1] load driver packages>>"%LOG%"
+for %%N in (qcspi8280 qcuart8280 nt36xxx muyu-usb-host) do (
   if exist "X:\Drivers\%%N" (
     for %%I in ("X:\Drivers\%%N\*.inf") do (
       echo --- %%~nxI --->>"%LOG%"
@@ -20,6 +20,7 @@ for %%N in (qcspi8280 qcuart8280) do (
 )
 
 echo [2] PnP devices>>"%LOG%"
+reg query "HKLM\SYSTEM\CurrentControlSet\Enum\ACPI\QCOM0497" /s /v RoleSwitchMode >>"%LOG%" 2>&1
 net start winmgmt >>"%LOG%" 2>&1
 "%SystemRoot%\System32\wbem\WMIC.exe" path Win32_PnPEntity get DeviceID,Name,Status,ConfigManagerErrorCode /format:list >>"%LOG%" 2>&1
 

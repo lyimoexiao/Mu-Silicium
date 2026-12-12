@@ -1,0 +1,58 @@
+param(
+    [Parameter(Mandatory)][string]$LlvmBin,
+    [Parameter(Mandatory)][string]$Wdk,
+    [string]$Sdk = "${env:ProgramFiles(x86)}\Windows Kits\10",
+    [string]$Firmware,
+    [string]$OutDir
+)
+
+$ErrorActionPreference = 'Stop'
+$repo = Split-Path -Parent $PSScriptRoot
+$source = Join-Path $repo 'drivers\muyu-touch'
+$kitVersion = '10.0.26100.0'
+$kmdfVersion = '1.33'
+$firmwareName = 'novatek_nt36532_o81_fw_tm.bin'
+if (!$Firmware) { $Firmware = Join-Path $source "firmware\$firmwareName" }
+if (!$OutDir) { $OutDir = Join-Path $repo 'Resources\PE\Drivers\nt36xxx' }
+
+$Firmware = (Resolve-Path -LiteralPath $Firmware).Path
+$LlvmBin = (Resolve-Path -LiteralPath $LlvmBin).Path
+$Wdk = (Resolve-Path -LiteralPath $Wdk).Path
+$package = (New-Item -ItemType Directory -Path $OutDir -Force).FullName
+$objDir = (New-Item -ItemType Directory -Path "$source\intermediate\ARM64\Release" -Force).FullName
+$traceDir = (New-Item -ItemType Directory -Path "$objDir\wpp" -Force).FullName
+$sdkBin = Join-Path $Sdk "bin\$kitVersion"
+$headers = Join-Path $Wdk "Include\$kitVersion"
+$kernelLib = Join-Path $Wdk "Lib\$kitVersion\km\arm64"
+$kmdfLib = Join-Path $Wdk "Lib\wdf\kmdf\ARM64\$kmdfVersion"
+
+$objects = foreach ($file in Get-ChildItem -LiteralPath "$source\src" -Filter '*.c' -Recurse) {
+    if (Select-String -LiteralPath $file.FullName -Pattern '\.tmh[>"]' -Quiet) {
+        & "$sdkBin\x64\tracewpp.exe" -km "-I$sdkBin\WppConfig\Rev1" `
+            "-Scan:$source\Include\trace.h" -DDRIVER -D_WIN32_WINNT=0xA00 "-oDir:$traceDir" $file.FullName | Out-Host
+        if ($LASTEXITCODE) { throw "TraceWPP failed for $($file.Name)" }
+    }
+
+    $object = Join-Path $objDir "$($file.BaseName).obj"
+    & "$LlvmBin\clang-cl.exe" --target=aarch64-pc-windows-msvc /nologo /c /kernel `
+        /O2 /GS /W0 /std:c11 /DDRIVER /D_KERNEL_MODE /D_NTDDK_ /D_WIN32_WINNT=0xA00 `
+        /D_WINNT_ /D_SAMPLE_DESCRIPTOR_ /D_ARM64_ -Wno-invalid-token-paste `
+        "/I$source\src" "/I$source\Include" "/I$traceDir" "/I$headers\km" "/I$headers\km\crt" `
+        "/I$Sdk\Include\$kitVersion\shared" "/I$Wdk\Include\wdf\kmdf\$kmdfVersion" `
+        "/Fo$object" $file.FullName | Out-Host
+    if ($LASTEXITCODE) { throw "Compilation failed for $($file.Name)" }
+    $object
+}
+
+& "$LlvmBin\lld-link.exe" /machine:arm64 /driver /subsystem:native /entry:FxDriverEntry `
+    /nodefaultlib "/out:$package\nt36xxx.sys" @objects "$kmdfLib\wdfdriverentry.lib" "$kmdfLib\wdfldr.lib" `
+    "$kernelLib\ntoskrnl.lib" "$kernelLib\hal.lib" "$kernelLib\hidclass.lib" "$kernelLib\bufferoverflowfastfailk.lib"
+if ($LASTEXITCODE) { throw 'Driver link failed' }
+
+Copy-Item -LiteralPath "$source\src\nt36xxx.inf" -Destination $package
+Copy-Item -LiteralPath $Firmware -Destination "$package\$firmwareName"
+& "$Wdk\bin\$kitVersion\x64\stampinf.exe" -f "$package\nt36xxx.inf" -a arm64 -k $kmdfVersion
+if ($LASTEXITCODE) { throw 'StampInf failed' }
+
+& "$Wdk\bin\$kitVersion\x86\Inf2Cat.exe" "/driver:$package" /os:10_GE_ARM64
+if ($LASTEXITCODE) { throw 'Inf2Cat failed' }
