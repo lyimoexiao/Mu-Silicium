@@ -27,16 +27,27 @@ STATIC
 EFI_STATUS
 GetTextMemory (
   IN EFI_PHYSICAL_ADDRESS    Base,
+  IN EFI_PHYSICAL_ADDRESS    End,
   IN EFI_IMAGE_NT_HEADERS64 *NtHeader)
 {
   // Get PE Section Headers
   EFI_IMAGE_SECTION_HEADER *SectionHeader = (EFI_IMAGE_SECTION_HEADER *)((UINTN)&NtHeader->OptionalHeader + NtHeader->FileHeader.SizeOfOptionalHeader);
+  if ((UINTN)SectionHeader > End ||
+      NtHeader->FileHeader.NumberOfSections > (End - (UINTN)SectionHeader) / sizeof (*SectionHeader)) {
+    return EFI_LOAD_ERROR;
+  }
 
   // Go thru each Section
   for (UINT16 i = 0; i < NtHeader->FileHeader.NumberOfSections; i++) {
     // Verify Section Name
     if (AsciiStrnCmp ((CHAR8 *)SectionHeader[i].Name, ".text", EFI_IMAGE_SIZEOF_SHORT_NAME) != 0) {
       continue;
+    }
+
+    if (SectionHeader[i].VirtualAddress >= End - Base ||
+        SectionHeader[i].SizeOfRawData == 0 ||
+        SectionHeader[i].SizeOfRawData > End - Base - SectionHeader[i].VirtualAddress) {
+      return EFI_LOAD_ERROR;
     }
 
     // Save .text Memory Range
@@ -88,7 +99,11 @@ FindCodeCave (
   )
 {
   EFI_PHYSICAL_ADDRESS RunStart;
+  EFI_PHYSICAL_ADDRESS BestStart;
+  UINTN                BestSize;
 
+  BestStart = 0;
+  BestSize  = 0;
   while (Start + Size <= End) {
     if (*(UINT32 *)(UINTN)Start != 0) {
       Start += ARM64_INSTRUCTION_LENGTH;
@@ -101,12 +116,13 @@ FindCodeCave (
       Start += ARM64_INSTRUCTION_LENGTH;
     }
 
-    if ((Start - RunStart) >= Size) {
-      return RunStart;
+    if ((Start - RunStart) >= Size && (Start - RunStart) > BestSize) {
+      BestStart = RunStart;
+      BestSize  = Start - RunStart;
     }
   }
 
-  return 0;
+  return BestStart;
 }
 
 BOOLEAN
@@ -115,12 +131,12 @@ IsWinloadMemory (
   IN EFI_PHYSICAL_ADDRESS End)
 {
   // Verify Parameter
-  if (Base == 0) {
+  if (Base == 0 || Base >= End) {
     return FALSE;
   }
 
   // Verify Memory Size
-  if (sizeof (EFI_IMAGE_DOS_HEADER) > (End - Base)) {
+  if (sizeof (EFI_IMAGE_NT_HEADERS64) > (End - Base)) {
     return FALSE;
   }
 
@@ -133,7 +149,7 @@ IsWinloadMemory (
   }
 
   // Verify Memory Size
-  if ((DosHeader->e_lfanew + sizeof (EFI_IMAGE_NT_HEADERS64)) > (End - Base)) {
+  if (DosHeader->e_lfanew > End - Base - sizeof (EFI_IMAGE_NT_HEADERS64)) {
     return FALSE;
   }
 
@@ -150,6 +166,13 @@ IsWinloadMemory (
     return FALSE;
   }
 
+  UINT32 ImageSize = NtHeader->OptionalHeader.SizeOfImage;
+  if (ImageSize < DosHeader->e_lfanew + sizeof (EFI_IMAGE_NT_HEADERS64) || ImageSize > End - Base) {
+    return FALSE;
+  }
+
+  End = Base + ImageSize;
+
   // Verify Data Directory Presense
   if (NtHeader->OptionalHeader.NumberOfRvaAndSizes == 0) {
     return FALSE;
@@ -160,12 +183,12 @@ IsWinloadMemory (
   UINT32 ExportDirSize = NtHeader->OptionalHeader.DataDirectory[EFI_IMAGE_DIRECTORY_ENTRY_EXPORT].Size;
 
   // Verify Export Directory Presense
-  if (ExportDirRva == 0 || ExportDirSize == 0) {
+  if (ExportDirRva == 0 || ExportDirSize < sizeof (EFI_IMAGE_EXPORT_DIRECTORY)) {
     return FALSE;
   }
 
   // Verify Memory Size
-  if ((ExportDirRva + ExportDirSize) > (End - Base)) {
+  if (ExportDirRva >= ImageSize || ExportDirSize > ImageSize - ExportDirRva) {
     return FALSE;
   }
 
@@ -178,7 +201,7 @@ IsWinloadMemory (
   }
 
   // Verify Memory Size
-  if (ImgDirExport->Name > (End - Base)) {
+  if (ImgDirExport->Name >= ImageSize) {
     return FALSE;
   }
 
@@ -193,7 +216,7 @@ IsWinloadMemory (
   // Compare Export Directory Name
   if (AsciiStriCmp (EntryExportName, "winload.sys") == 0) {
     // Get Winload .text Memory
-    return GetTextMemory (Base, NtHeader) == EFI_SUCCESS ? TRUE : FALSE;
+    return GetTextMemory (Base, End, NtHeader) == EFI_SUCCESS;
   }
 
   return FALSE;

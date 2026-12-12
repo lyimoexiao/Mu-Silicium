@@ -188,6 +188,7 @@ KepFindWinload (
   UINT32                 DescriptorVersion;
   EFI_MEMORY_DESCRIPTOR *Buffer;
   UINT8                 *Entry;
+  BOOLEAN                Found;
 
   Size              = 0;
   DescriptorSize    = 0;
@@ -218,12 +219,14 @@ KepFindWinload (
                   &DescriptorSize,
                   &DescriptorVersion
                   );
-  if (EFI_ERROR (Status)) {
+  if (EFI_ERROR (Status) || DescriptorSize < sizeof (EFI_MEMORY_DESCRIPTOR)) {
+    FreePool (Buffer);
     return FALSE;
   }
 
+  Found = FALSE;
   for (Entry = (UINT8 *)Buffer;
-       Entry < (UINT8 *)Buffer + Size;
+       !Found && Entry < (UINT8 *)Buffer + Size;
        Entry += DescriptorSize) {
     EFI_MEMORY_DESCRIPTOR *Descriptor = (EFI_MEMORY_DESCRIPTOR *)Entry;
     EFI_PHYSICAL_ADDRESS   Start;
@@ -240,12 +243,16 @@ KepFindWinload (
       continue;
     }
 
-    if (IsWinloadMemory (Start, End)) {
-      return TRUE;
+    for (EFI_PHYSICAL_ADDRESS Candidate = Start; Candidate < End; Candidate += EFI_PAGE_SIZE) {
+      if (IsWinloadMemory (Candidate, End)) {
+        Found = TRUE;
+        break;
+      }
     }
   }
 
-  return FALSE;
+  FreePool (Buffer);
+  return Found;
 }
 
 //
