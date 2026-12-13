@@ -7,7 +7,8 @@ from pathlib import Path
 
 root = Path(__file__).resolve().parents[1]
 parser = argparse.ArgumentParser(description=__doc__)
-parser.add_argument("--zig", default="zig")
+default_zig = next((root / ".tools").glob("zig-*/zig.exe"), "zig")
+parser.add_argument("--zig", default=str(default_zig))
 parser.add_argument("--reference", type=Path, default=root / "pe-work/uke-ref")
 args = parser.parse_args()
 source = (root / "Resources/PE/muyu-spi/muyuspi.c").read_text()
@@ -22,7 +23,13 @@ stub = r'''
 typedef uint32_t ULONG, *PULONG;
 typedef uint64_t ULONGLONG;
 typedef uint8_t UCHAR, *PUCHAR;
+typedef size_t SIZE_T;
 typedef void *WDFDMAENABLER, *WDFCOMMONBUFFER;
+typedef void *PVOID;
+typedef union {
+    struct { ULONG LowPart, HighPart; };
+    long long QuadPart;
+} PHYSICAL_ADDRESS;
 typedef int NTSTATUS, BOOLEAN;
 #define NT_SUCCESS(value) ((value)==0)
 #define FALSE 0
@@ -87,6 +94,9 @@ static void write_reg(PULONG ptr, ULONG offset, ULONG value) {
     ++writes;
     vote = value & ~drop;
 }
+static void cancel_command(PULONG engine) {}
+static void clear_dma(PULONG engine) {}
+static void release_dma(DMA_BUFFER *dma) { assert(!dma->allocation); }
 ''' + clocks + stop + r'''
 static void reset(ULONG initial) {
     assert(!maps);
@@ -179,7 +189,8 @@ int main(void) {
     puts("PASS mapping failures, readback, invalid register, unstable samples, timeout, rollback and concurrent changes");
 }
 '''
-gpio = source[source.index("static NTSTATUS gpio_exchange_fast"):source.index("static NTSTATUS exchange(")]
+gpio = source[source.index("static NTSTATUS gpio_exchange_fast"):source.index(
+    "static NTSTATUS fifo_transfer(MUYU_SPI *spi, ULONG offset, ULONG length, BOOLEAN reading,\n    BOOLEAN loopback)\n{")]
 transfer = stub + r'''
 #define _ARM64_ 1
 #define ARM64_PREVENT_REGISTER_WRITEBACK(type, address) ((void)0)
@@ -729,8 +740,298 @@ int main(void) {
     puts("PASS GPIO medians, outliers, both checksums, bad lengths, headers, fallback, wire payload and 332 timeouts");
 }
 '''
+fifo = stub + r'''
+#define min(left, right) ((left) < (right) ? (left) : (right))
+#define STATUS_INVALID_PARAMETER 0x100
+#define STATUS_DEVICE_NOT_READY 0x101
+#define STATUS_DATA_OVERRUN 0x102
+#define STATUS_DEVICE_DATA_ERROR 0x103
+''' + types + r'''
+static ULONG engine[0x4000/4];
+static ULONG tx_words[4096], tx_bytes[4096], tx_head, tx_tail;
+static ULONG rx_words[4096], rx_head, rx_tail;
+static ULONG sim_length, sim_queued, sim_consumed, sim_produced, sim_reading;
+static ULONG sim_active, sim_done, sim_error, sim_stall, sim_irq, sim_commands;
+static ULONG sim_active_grace, sim_grace_after_done, sim_fail_irq;
+static ULONG sim_source_offset;
+static ULONG dma_calls, dma_status, gpio_calls, gpio_status;
+static ULONG fallback_calls, fallback_block;
+static BOOLEAN fallback_allowed;
+static UCHAR tx_capture[MAX_TRANSFER], rx_source[MAX_TRANSFER];
+static MUYU_SPI bus;
+static ULONGLONG sim_now, sim_jump;
+static void record(const wchar_t *name, ULONG value) {}
+static void progress(MUYU_SPI *spi, ULONG stage) {spi->stage=stage;}
+static ULONGLONG KeQueryInterruptTime(void) {
+    ULONGLONG value=sim_now;
+    if(sim_jump) sim_now+=sim_jump;
+    return value;
+}
+static void KeStallExecutionProcessor(ULONG microseconds) { sim_now+=microseconds*10ULL; }
+static void pump(void) {
+    if(!sim_active || sim_error || sim_stall || tx_head==tx_tail) return;
+    ULONG count=tx_bytes[tx_head];
+    ++tx_head;
+    ULONG start=sim_consumed;
+    sim_consumed+=count;
+    sim_now+=16*((count+3)/4);
+    if(sim_reading) {
+        ULONG word;
+        if(engine[UKE_SPI_LOOPBACK/4]) {
+            word=tx_words[tx_head-1];
+        } else {
+            UCHAR chunk[4]={0,0,0,0};
+            for(ULONG index=0;index<count;++index)
+                chunk[index]=rx_source[sim_source_offset+start+index];
+            word=UkeSpiPackFifoWord(chunk,count);
+        }
+        rx_words[rx_tail++]=word;
+        sim_produced+=count;
+    }
+    if(sim_consumed==sim_length && (!sim_reading || sim_produced==sim_length)) {
+        sim_active=0;
+        sim_done=1;
+        sim_irq|=UKE_M_IRQ_CMD_DONE;
+        sim_active_grace=sim_grace_after_done;
+    }
+    if(sim_fail_irq && tx_head==1) {
+        sim_irq|=sim_fail_irq;
+        sim_active=0;
+        sim_stall=1;
+    }
+}
+static ULONG read_reg(PULONG base, ULONG offset) {
+    assert(base==engine && !(offset&3));
+    if(offset==UKE_GENI_STATUS) {
+        if(sim_active) return UKE_GENI_STATUS_M_ACTIVE;
+        if(sim_active_grace) { --sim_active_grace; return UKE_GENI_STATUS_M_ACTIVE; }
+        return 0;
+    }
+    if(offset==UKE_GENI_M_IRQ_STATUS) return sim_irq;
+    if(offset==UKE_GENI_TX_FIFO_STATUS) { pump(); return tx_tail-tx_head; }
+    if(offset==UKE_GENI_RX_FIFO_STATUS) return rx_tail-rx_head;
+    if(offset==UKE_GENI_TX_FIFO0) assert(0);
+    if(offset==UKE_GENI_RX_FIFO0) {
+        assert(rx_head<rx_tail);
+        return rx_words[rx_head++];
+    }
+    return engine[offset/4];
+}
+static void cancel_command(PULONG base) {
+    assert(base==engine);
+    sim_active=0;
+    sim_irq=0;
+    tx_head=tx_tail=rx_head=rx_tail=0;
+}
+static void write_reg(PULONG base, ULONG offset, ULONG value) {
+    assert(base==engine && !(offset&3));
+    if(offset==UKE_GENI_M_IRQ_CLEAR) { sim_irq&=~value; return; }
+    if(offset==UKE_SPI_TX_TRANS_LEN) { engine[offset/4]=value; return; }
+    if(offset==UKE_SPI_RX_TRANS_LEN) { engine[offset/4]=value; return; }
+    if(offset==UKE_GENI_TX_WATERMARK) return;
+    if(offset==UKE_GENI_M_CMD_CTRL_REG) {
+        sim_active=0;
+        tx_head=tx_tail=rx_head=rx_tail=0;
+        return;
+    }
+    if(offset==UKE_GENI_M_CMD0) {
+        ++sim_commands;
+        sim_length=engine[UKE_SPI_TX_TRANS_LEN/4];
+        sim_reading=engine[UKE_SPI_RX_TRANS_LEN/4]!=0;
+        sim_queued=sim_consumed=sim_produced=0;
+        sim_active=!sim_error;
+        sim_done=0;
+        sim_irq=sim_error ? UKE_M_IRQ_CMD_FAILURE : 0;
+        tx_head=tx_tail=rx_head=rx_tail=0;
+        return;
+    }
+    if(offset==UKE_GENI_TX_FIFO0) {
+        assert(sim_active && tx_tail<4096);
+        ULONG count=min(sim_length-sim_queued,4U);
+        tx_words[tx_tail]=value;
+        tx_bytes[tx_tail]=count;
+        ++tx_tail;
+        sim_queued+=count;
+        return;
+    }
+    engine[offset/4]=value;
+}
+static NTSTATUS dma_exchange(MUYU_SPI *spi, ULONG length, BOOLEAN reading, BOOLEAN loopback) {
+    ++dma_calls;
+    return dma_status;
+}
+static NTSTATUS gpio_exchange(MUYU_SPI *spi, ULONG length, BOOLEAN reading) {
+    ++gpio_calls;
+    return gpio_status;
+}
+static BOOLEAN fallback_gpio(MUYU_SPI *spi, ULONG block, NTSTATUS status) {
+    ++fallback_calls;
+    fallback_block=block;
+    if(!fallback_allowed) return FALSE;
+    spi->use_dma=FALSE;
+    spi->use_gpio=TRUE;
+    spi->failed=FALSE;
+    return TRUE;
+}
+SIZE_T RtlCompareMemory(const void *left, const void *right, SIZE_T length) {
+    const UCHAR *a=left, *b=right;
+    SIZE_T count=0;
+    while(count<length && a[count]==b[count]) ++count;
+    return count;
+}
+''' + source[source.index(
+    "static NTSTATUS fifo_transfer(MUYU_SPI *spi, ULONG offset, ULONG length, BOOLEAN reading,\n    BOOLEAN loopback)\n{"):
+    source.index("static void hardware_frame_account")] + \
+    source[source.index("static void gpio_frame_stats"):source.index("static void gpio_fail_recovery")] + \
+    source[source.index("static void hardware_frame_account"):source.index("static NTSTATUS exchange")] + \
+    source[source.index("static NTSTATUS exchange(MUYU_SPI *spi, ULONG length, BOOLEAN reading)\n{"):
+        source.index("static void dispatch")] + r'''
+static void sim_reset(void) {
+    memset(engine,0,sizeof(engine));
+    sim_length=sim_queued=sim_consumed=sim_produced=sim_reading=0;
+    sim_active=sim_done=sim_error=sim_stall=sim_irq=sim_commands=sim_source_offset=0;
+    sim_active_grace=sim_fail_irq=0;
+    sim_now=sim_jump=0;
+    tx_head=tx_tail=rx_head=rx_tail=0;
+    dma_calls=gpio_calls=fallback_calls=0;
+    dma_status=gpio_status=STATUS_SUCCESS;
+    fallback_allowed=TRUE;
+}
+static void bus_reset(void) {
+    memset(&bus,0,sizeof(bus));
+    bus.buffer=tx_capture;
+    bus.engine=engine;
+    bus.failed=FALSE;
+    bus.idle_scan_mode=2;
+    bus.tx_depth=bus.rx_depth=64;
+}
+static void make_frame(unsigned idle) {
+    memset(rx_source,0,MAX_TRANSFER);
+    rx_source[258]=0xa5;
+    rx_source[259]=0x61;
+    rx_source[260]=0x31;
+    rx_source[261]=0x72;
+    rx_source[262]=rx_source[263]=0;
+    rx_source[270]=rx_source[271]=255;
+    rx_source[266]=0xbf;
+    rx_source[267]=4;
+    rx_source[268]=rx_source[269]=0;
+    rx_source[274]=255-rx_source[266];
+    rx_source[275]=255-rx_source[267];
+    rx_source[276]=rx_source[277]=255;
+    rx_source[282]=(UCHAR)(idle ? 2 : 0);
+    rx_source[314]=3;
+}
+static NTSTATUS read_frame(ULONG length) {
+    sim_reset();
+    NTSTATUS status=exchange(&bus,length,TRUE);
+    if(!NT_SUCCESS(status)) return status;
+    for(ULONG index=0;index<length;++index) {
+        if(tx_capture[index]!=rx_source[index]) {
+            printf("fifo mismatch at %u: %02x != %02x\n",index,tx_capture[index],rx_source[index]);
+            fflush(stdout);
+            assert(0);
+        }
+    }
+    return status;
+}
+int main(void) {
+    assert((TOUCH_READ_BYTES*8ULL*1000000ULL)/(ULONGLONG)SPI_HZ < 10000ULL);
+    assert((TOUCH_SHORT_BYTES*8ULL*1000000ULL)/(ULONGLONG)SPI_HZ < 3000ULL);
+    bus_reset();
+    make_frame(0);
+    sim_reset();
+    bus.failed=TRUE;
+    assert(fifo_transfer(&bus,0,16,TRUE,FALSE)==STATUS_INVALID_PARAMETER);
+    bus.failed=FALSE;
+    sim_active=1;
+    assert(fifo_transfer(&bus,0,16,TRUE,FALSE)==STATUS_DEVICE_BUSY);
+    sim_active=0;
+    sim_reset();
+    sim_stall=1;
+    sim_jump=1000000;
+    assert(fifo_transfer(&bus,0,64,TRUE,FALSE)==STATUS_IO_TIMEOUT);
+    assert(bus.failed && sim_commands==1);
+    bus.failed=FALSE;
+    sim_reset();
+    sim_error=UKE_M_IRQ_CMD_FAILURE;
+    assert(fifo_transfer(&bus,0,64,TRUE,FALSE)==STATUS_IO_DEVICE_ERROR);
+    assert(bus.failed);
+    bus.failed=FALSE;
+    bus_reset();
+    make_frame(0);
+    assert(read_frame(TOUCH_READ_BYTES)==STATUS_SUCCESS);
+    assert(bus.stats.hardware_frames==1 && bus.logged_frame && bus.fast_frame);
+    for(unsigned index=0;index<64;++index)
+        assert(read_frame(TOUCH_READ_BYTES)==STATUS_SUCCESS);
+    assert(bus.stats.samples==64 && bus.stats.mean_us<10000 && bus.stats.max_us<10000);
+    make_frame(1);
+    assert(read_frame(TOUCH_READ_BYTES)==STATUS_SUCCESS);
+    assert(bus.stats.idle_frames==1 && bus.stats.idle_us<3000);
+    make_frame(1);
+    assert(read_frame(TOUCH_SHORT_BYTES)==STATUS_SUCCESS);
+    assert(bus.stats.idle_frames==2 && bus.stats.idle_us<3000);
+    bus_reset();
+    make_frame(0);
+    sim_grace_after_done=2;
+    assert(read_frame(TOUCH_READ_BYTES)==STATUS_SUCCESS);
+    assert(bus.stats.hardware_frames==1 && sim_active_grace==0);
+    sim_grace_after_done=0;
+    bus_reset();
+    make_frame(0);
+    sim_reset();
+    sim_fail_irq=UKE_M_IRQ_CMD_CANCEL;
+    assert(fifo_transfer(&bus,0,64,TRUE,FALSE)==STATUS_IO_DEVICE_ERROR && bus.failed);
+    bus.failed=FALSE;
+    bus_reset();
+    make_frame(0);
+    sim_reset();
+    sim_error=UKE_M_IRQ_CMD_FAILURE;
+    fallback_allowed=TRUE;
+    gpio_status=0x123;
+    assert(exchange(&bus,64,TRUE)==0x123);
+    assert(fallback_calls==1 && fallback_block==DMA_BLOCK_FIFO && gpio_calls==1);
+    bus_reset();
+    make_frame(0);
+    sim_reset();
+    sim_error=UKE_M_IRQ_CMD_FAILURE;
+    fallback_allowed=FALSE;
+    assert(exchange(&bus,64,TRUE)==STATUS_IO_DEVICE_ERROR);
+    assert(fallback_calls==1 && !gpio_calls);
+    bus_reset();
+    bus.buffer[0]=0xa5;
+    sim_reset();
+    bus.use_dma=TRUE;
+    dma_status=STATUS_SUCCESS;
+    assert(exchange(&bus,4,FALSE)==STATUS_SUCCESS);
+    assert(dma_calls==1 && bus.stats.hardware_frames==1);
+    bus_reset();
+    sim_reset();
+    bus.use_dma=TRUE;
+    dma_status=STATUS_IO_DEVICE_ERROR;
+    fallback_allowed=TRUE;
+    gpio_status=0x234;
+    assert(exchange(&bus,4,FALSE)==0x234);
+    assert(dma_calls==1 && fallback_calls==1 && fallback_block==DMA_BLOCK_RUNTIME);
+    bus_reset();
+    sim_reset();
+    assert(fifo_loopback(&bus)==STATUS_SUCCESS && !bus.failed);
+    assert(engine[UKE_SPI_LOOPBACK/4]==0);
+    bus_reset();
+    make_frame(0);
+    sim_reset();
+    memset(tx_capture,0,sizeof(tx_capture));
+    sim_source_offset=258;
+    assert(fifo_transfer(&bus,258,57,TRUE,FALSE)==STATUS_SUCCESS);
+    for(ULONG index=0;index<57;++index)
+        assert(tx_capture[258+index]==rx_source[258+index]);
+    for(ULONG index=0;index<258;++index)
+        assert(tx_capture[index]==0);
+    puts("PASS GENI FIFO full/short/offset, timeout, error, busy, fallback and <10ms/<3ms budgets");
+}
+'''
 with tempfile.TemporaryDirectory() as work:
-    for name, program in (("clocks", test), ("transfer", transfer)):
+    for name, program in (("clocks", test), ("transfer", transfer), ("fifo", fifo)):
         output = Path(work, name + ".exe")
         subprocess.run([args.zig, "cc", "-std=c11", "-O2", "-UNDEBUG", "-DPAGE_SIZE=4096",
                         "-I", helpers, helpers / "uke_qup_spi_hw.c", "-x", "c", "-", "-o", output],
