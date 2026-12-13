@@ -357,6 +357,10 @@ LogUsbDevices (
     LogUsbPmic ();
   }
 
+  if (FixedPcdGetBool (PcdLogPciDiagnostics)) {
+    LogPciDiagnostics ((Event == NULL) ? L"Menu" : L"Ready");
+  }
+
   Status = gBS->LocateHandleBuffer (ByProtocol, &gEfiUsb2HcProtocolGuid, NULL, &Controllers, &Handles);
   if (EFI_ERROR (Status)) {
     Controllers = 0;

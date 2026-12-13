@@ -22,4 +22,7 @@ RequestUsbDualRole (VOID);
 EFI_STATUS
 StartUsbAdsp (VOID);
 
+VOID
+LogPciDiagnostics (IN CONST CHAR16 *Phase);
+
 #endif /* _PLATFORM_BOOT_MANAGER_H_ */

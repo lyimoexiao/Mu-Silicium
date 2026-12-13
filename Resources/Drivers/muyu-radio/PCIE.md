@@ -4,6 +4,14 @@
 
 同批次备份确定了 AP 稳压器和 WLAN PDC 两组电压的不同用途。`cnss2.ko` 的 OF 表、PCI 表和主线设备树支持预期 ID `17CB:1107`。原厂 Android 留下了五次 RC0 建链和加载板文件的记录。微软更新目录中的 Qualcomm `1.0.4392.1500` 有原生 Windows ARM64 `PCI\VEN_17CB&DEV_1107` 通用项。Windows 日志中仍无 PCI 实例，未取得实际 REV、SUBSYS 或无线收发结果。当前库只计算供电策略、配置读取计划和映射，未实现硬件访问或安装根桥。
 
+## 实机检查顺序
+
+muyu 的 `PcdLogPciDiagnostics` 随 `PcdLogUsbDevices` 启用。EFI 在 BootMenu 和 ReadyToBoot 两次记录已安装的协议、ACPI 表长度和 GCD 描述符。诊断代码不访问 PCI 配置空间、控制器寄存器或时钟接口。`USB THP13` 标记沿用原有 USB 逻辑，新诊断以 `PCI Menu` 和 `PCI Ready` 两行区分。
+
+1. 在同一次启动的 `muyu-boot.log` 中比较 `Root`、`Host`、`Enum`、`Io`、`Clock`。它们分别统计 RootBridgeIo、HostBridgeResourceAllocation、PciEnumerationComplete、PciIo 和 Qualcomm Clock 协议句柄。`0` 表示未找到，`-1` 表示查询失败。`Root` 与 `Io` 各记录前四条路径。`UsbHc=Success` 表示同一句柄提供 USB 主控协议，可能来自 xHCI 仿真。仅凭 `Io` 非零无法判断 PCIe 已建链。
+2. `ACPI=Success` 表示已完成表头遍历。此时 `MCFG` 和 `IORT` 是表头声明的字节数，`0` 表示未找到。`PCI GCD Type/Owned` 按十六进制地址列出 PARF、PHY、DBI/ELBI、iATU、配置窗口和控制器状态区首地址的 GCD 类型及是否有分配者。`0` 为不存在，`3` 为 MMIO，`-1/-1` 为查询失败。首地址的描述符无法证明整个范围可访问或已供电。
+3. 在 `muyu-pe.log` 中比对 `PCI roots`、`MCFGBytes`、`IORTBytes`、`WLAN_ID`。根桥计数为已启动数和存在数。确认实际端点、板级 ID 和中断及 DMA 路由后再验证驱动绑定。`Configured services` 只检查注册表启动配置。当前诊断 PE 缺少 WiFiCx、NativeWifiP 和 WlanSvc，联网测试需要含这些组件的 ARM64 Windows。
+
 ## 独立验证
 
 在仓库根目录运行 `.\pe-work\radio\verify_pcie.ps1 -StockOnly`。此模式使用本地 LLVM、WDK、libfdt、iASL、`.venv`、原厂备份和参考资料，不访问 WIM、不下载驱动。省略此开关会走独立的历史候选包和 PE 依赖检查流程。两种模式均不构建 UART。

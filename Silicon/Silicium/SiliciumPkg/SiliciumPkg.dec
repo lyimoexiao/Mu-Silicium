@@ -56,6 +56,7 @@
   gSiliciumPkgTokenSpaceGuid.PcdUsbGlinkInterrupt|0|UINT32|0x0000A604
   gSiliciumPkgTokenSpaceGuid.PcdUsbAdspPilInfo|0|UINT32|0x0000A605
   gSiliciumPkgTokenSpaceGuid.PcdRequirePeLogMarker|FALSE|BOOLEAN|0x0000A606
+  gSiliciumPkgTokenSpaceGuid.PcdLogPciDiagnostics|FALSE|BOOLEAN|0x0000A607
 
   #
   # SMBIOS

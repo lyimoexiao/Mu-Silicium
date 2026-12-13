@@ -14,6 +14,7 @@
 
 [Sources]
   BootManager.c
+  PciDiagnostics.c
   UsbAdsp.c
   UsbUcsi.c
   KeyCallback.c
@@ -53,6 +54,7 @@
   gEfiMdePkgTokenSpaceGuid.PcdPlatformBootTimeOut
   gSiliciumPkgTokenSpaceGuid.PcdForceBootManager
   gSiliciumPkgTokenSpaceGuid.PcdLogUsbDevices
+  gSiliciumPkgTokenSpaceGuid.PcdLogPciDiagnostics
   gSiliciumPkgTokenSpaceGuid.PcdUseUsbTypeCPartner
   gSiliciumPkgTokenSpaceGuid.PcdUsbSpmiArbiterBase
   gSiliciumPkgTokenSpaceGuid.PcdUsbGlinkInterrupt
@@ -72,6 +74,10 @@
   gEfiUsb2HcProtocolGuid
   gEfiUsbIoProtocolGuid
   gEfiPciIoProtocolGuid
+  gEfiPciRootBridgeIoProtocolGuid
+  gEfiPciHostBridgeResourceAllocationProtocolGuid
+  gEfiPciEnumerationCompleteProtocolGuid
+  gEfiAcpiSdtProtocolGuid
   gHardwareInterruptProtocolGuid
   gEfiPartitionInfoProtocolGuid
   gEfiSimpleFileSystemProtocolGuid
