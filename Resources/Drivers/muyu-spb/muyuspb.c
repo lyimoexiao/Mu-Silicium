@@ -22,6 +22,7 @@ WDF_DECLARE_CONTEXT_TYPE_WITH_NAME(TARGET, TargetContext)
 DRIVER_INITIALIZE DriverEntry;
 static EVT_WDF_DRIVER_DEVICE_ADD add_controller;
 static EVT_WDF_DEVICE_PREPARE_HARDWARE prepare;
+static EVT_WDF_DEVICE_D0_ENTRY enter;
 static EVT_SPB_TARGET_CONNECT connect_target;
 static EVT_SPB_CONTROLLER_READ reject_single;
 static EVT_SPB_CONTROLLER_WRITE reject_single;
@@ -67,6 +68,31 @@ static NTSTATUS prepare(WDFDEVICE device, WDFCMRESLIST raw, WDFCMRESLIST transla
         return STATUS_DEVICE_CONFIGURATION_ERROR;
     controller->resources = resources;
     controller->port = port;
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS enter(WDFDEVICE device, WDF_POWER_DEVICE_STATE previous)
+{
+    UNREFERENCED_PARAMETER(previous);
+    CONTROLLER *controller = ControllerContext(device);
+    const MUYU_PORT *port = controller->port;
+    if (!port)
+        return STATUS_DEVICE_CONFIGURATION_ERROR;
+    MUYU_CLOCK clock = {0};
+    NTSTATUS status = inspect_clocks(device, &controller->resources, port->votes, &clock);
+    WDFKEY key;
+    if (NT_SUCCESS(WdfDriverOpenParametersRegistryKey(WdfGetDriver(), KEY_SET_VALUE,
+                                                     WDF_NO_OBJECT_ATTRIBUTES, &key))) {
+        WCHAR fields[][16] = { L"ClockVotes0", L"SeBranch0", L"XoMask0", L"ClockResult0", L"ClockStatus0" };
+        ULONG values[] = { clock.votes, clock.branch, clock.slot, clock.result, (ULONG)status };
+        for (ULONG index = 0; index < RTL_NUMBER_OF(fields); ++index) {
+            UNICODE_STRING name;
+            RtlInitUnicodeString(&name, fields[index]);
+            fields[index][name.Length / sizeof(WCHAR) - 1] = L"0123456789ABCDEF"[port->number];
+            WdfRegistryAssignULong(key, &name, values[index]);
+        }
+        WdfRegistryClose(key);
+    }
     return STATUS_SUCCESS;
 }
 
@@ -224,6 +250,7 @@ static NTSTATUS add_controller(WDFDRIVER driver, PWDFDEVICE_INIT init)
         return status;
     WDF_PNPPOWER_EVENT_CALLBACKS_INIT(&callbacks);
     callbacks.EvtDevicePrepareHardware = prepare;
+    callbacks.EvtDeviceD0Entry = enter;
     WdfDeviceInitSetPnpPowerEventCallbacks(init, &callbacks);
     WDF_OBJECT_ATTRIBUTES_INIT_CONTEXT_TYPE(&attributes, CONTROLLER);
     attributes.ExecutionLevel = WdfExecutionLevelPassive;

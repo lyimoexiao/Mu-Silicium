@@ -34,7 +34,7 @@ function Get-MuyuPackageFolder([string]$Path, [string[]]$Required, [string[]]$Op
     $allowed = @($Required) + @($Optional)
     foreach ($item in Get-ChildItem -LiteralPath $Path -Force) {
         Assert-MuyuPackageItem $item
-        if ($item.Name -cnotmatch '\A[a-zA-Z0-9_.-]+\z' -or
+        if ($item.Name -cnotmatch '\A[a-zA-Z0-9_.~-]+\z' -or
             ($item.PSIsContainer -and $item.Name -cnotin $Directories) -or
             (!$item.PSIsContainer -and $item.Name -cnotin $allowed)) {
             throw "Unexpected package entry: $($item.FullName)"
@@ -83,7 +83,7 @@ function Get-MuyuWinpeFiles([string]$Packages, [string[]]$Manual, [string]$Thumb
 
     if ($kit['Muyu']) {
         $tools = Get-MuyuPackageFolder "$Packages\Muyu" -Optional 'adsp-query.exe','aw-query.exe','muyu-power.exe' `
-            -Directories 'Graphics','ssc'
+            -Directories 'Graphics','ssc','Panel','Wlan'
         foreach ($tool in $tools.Values) {
             if (!$tool.PSIsContainer) { $files["Muyu\$($tool.Name)"] = $tool }
         }
@@ -99,6 +99,28 @@ function Get-MuyuWinpeFiles([string]$Packages, [string[]]$Manual, [string]$Thumb
             $gpu = Get-MuyuPackageFolder "$Packages\Muyu\Graphics\Adreno735" -Required ($members + 'adreno735.cat')
             $catalogs[$gpu['adreno735.cat'].FullName] = $gpu[$members]
             foreach ($file in $gpu.Values) { $files["Muyu\Graphics\Adreno735\$($file.Name)"] = $file }
+        }
+        if ($tools['Panel']) {
+            $panel = Get-MuyuPackageFolder "$Packages\Muyu\Panel" -Required 'panel-test.exe' -Directories 'Driver'
+            $members = @('MuyuPanel.inf','MuyuPanel.sys')
+            $driver = Get-MuyuPackageFolder "$Packages\Muyu\Panel\Driver" -Required ($members + 'muyupanel.cat')
+            $catalogs[$driver['MuyuPanel.cat'].FullName] = $driver[$members]
+            $files['Muyu\Panel\panel-test.exe'] = $panel['panel-test.exe']
+            foreach ($file in $driver.Values) { $files["Muyu\Panel\Driver\$($file.Name)"] = $file }
+        }
+        if ($tools['Wlan']) {
+            $wlan = Get-MuyuPackageFolder "$Packages\Muyu\Wlan" -Required 'wlan.exe' -Directories 'ms'
+            $files['Muyu\Wlan\wlan.exe'] = $wlan['wlan.exe']
+            $members = @(
+                'Microsoft-OneCore-Networking-MobileNetworking-Package~31bf3856ad364e35~arm64~~10.0.26100.1.cat',
+                'WinPE-OneCoreUAP-WiFi-Package~31bf3856ad364e35~arm64~~10.0.26100.1.cat',
+                'WinPE-OneCoreUAP-WiFi-Package~31bf3856ad364e35~arm64~en-US~10.0.26100.1.cat',
+                'mobilenetworking.dll','netnwifi.inf','nwifi.sys','nwifi.sys.mui','onex.dll','wificx.sys',
+                'wlanapi.dll','wlanapi.dll.mui','wlancfg.dll','wlancfg.dll.mui','wlanext.exe','wlanext.exe.mui',
+                'wlanhlp.dll','wlanmsm.dll','wlansec.dll','wlansvc.dll','wlansvc.dll.mui','wlansvcpal.dll'
+            )
+            $stack = Get-MuyuPackageFolder "$Packages\Muyu\Wlan\ms" -Required $members
+            foreach ($file in $stack.Values) { $files["Muyu\Wlan\ms\$($file.Name)"] = $file }
         }
         if ($tools['ssc']) {
             $ssc = 'Muyu\ssc'
@@ -242,7 +264,16 @@ try {
     foreach ($marker in 'muyu-touch-test','muyu-spi-fifo') {
         [IO.File]::WriteAllText("$mount\Windows\System32\$marker", 'NT36532E THP')
     }
-    foreach ($script in 'startnet.cmd','muyu-pe-init.cmd','muyu-sensors.cmd','muyu-gpu-test.cmd') {
+    if ('muyuspb' -in $Manual -and 'muyui2c' -in $Manual) {
+        foreach ($name in 'muyuspb','muyui2c') {
+            $inf = Get-Content -LiteralPath "$mount\Drivers\$name\$name.inf" -Raw
+            if ($inf -notmatch '(?im)^DriverVer\s*=\s*[^,\r\n]+,1\.0\.0\.3\s*$') {
+                throw "Expected I2C clock-only startup support in $name"
+            }
+        }
+        [IO.File]::WriteAllText("$mount\Windows\System32\muyu-i2c-clocks", '1.0.0.3')
+    }
+    foreach ($script in 'startnet.cmd','muyu-pe-init.cmd','muyu-sensors.cmd','muyu-gpu-test.cmd','muyu-panel.cmd') {
         $text = [IO.File]::ReadAllText("$PSScriptRoot\..\Resources\PE\$script")
         [IO.File]::WriteAllText("$mount\Windows\System32\$script", ($text -replace '\r?\n', "`r`n"), [Text.Encoding]::ASCII)
     }

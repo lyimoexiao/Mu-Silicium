@@ -103,6 +103,56 @@ OpenPeRoot (
 
 EFI_STATUS
 EFIAPI
+MuBootLogTakePdcRequest (
+  VOID
+  )
+{
+  EFI_FILE_PROTOCOL *Root;
+  EFI_FILE_PROTOCOL *File;
+  EFI_STATUS        Status;
+  EFI_STATUS        Closed;
+  CHAR8             Byte[2];
+  UINTN             Size;
+
+  Status = OpenPeRoot (&Root);
+  if (Status != EFI_SUCCESS) {
+    return Status;
+  }
+  Status = Root->Open (Root, &File, L"\\muyu-pdc.once", EFI_FILE_MODE_READ | EFI_FILE_MODE_WRITE, 0);
+  Closed = Root->Close (Root);
+  if (Status != EFI_SUCCESS) {
+    return Status;
+  }
+  Status = Closed;
+  for (UINTN Pass = 0; (Status == EFI_SUCCESS) && (Pass < 2); Pass++) {
+    Status = File->SetPosition (File, 0);
+    if (Status == EFI_SUCCESS) {
+      Size = sizeof (Byte);
+      Byte[0] = 0;
+      Status = File->Read (File, &Size, Byte);
+      if ((Status == EFI_SUCCESS) && ((Size != 1) || (Byte[0] != (Pass == 0 ? '1' : '0')))) {
+        Status = EFI_NOT_READY;
+      }
+    }
+    if ((Status != EFI_SUCCESS) || (Pass != 0)) {
+      break;
+    }
+    Status = File->SetPosition (File, 0);
+    if (Status == EFI_SUCCESS) {
+      Size = 1;
+      Byte[0] = '0';
+      Status = File->Write (File, &Size, Byte);
+      if (Status == EFI_SUCCESS) {
+        Status = (Size == 1) ? File->Flush (File) : EFI_DEVICE_ERROR;
+      }
+    }
+  }
+  Closed = File->Close (File);
+  return (Status == EFI_SUCCESS) ? Closed : Status;
+}
+
+EFI_STATUS
+EFIAPI
 MuBootLogSaveIort (
   VOID
   )

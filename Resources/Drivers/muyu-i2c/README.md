@@ -1,8 +1,8 @@
-# muyu I²C3 手动诊断
+# muyu I²C3 控制器与键盘诊断
 
-这里有两个独立的 Windows ARM64 KMDF 1.33 包。`muyui2c` 提供受限的 SpbCx 1.1 控制器，`muyukbd` 是 Nanosic 803 的单帧诊断客户端。两者都只供手动加载，未在真机验证。不要注入 DriverStore、加进自动启动脚本或匹配 `QCOM0511`、`QCOM0610`、`PNP0C50`。两个安装包都不提供 HID 输入、键盘认证、MCU 固件升级或电源控制。
+这里有两个独立的 Windows ARM64 KMDF 1.33 包。`muyui2c` 提供受限的 SpbCx 1.1 控制器，`muyukbd` 是 Nanosic 803 的单帧诊断客户端。THP19 在 RAM PE 启动后为 `ACPI\MYUI0003\3` 加载专用控制器。键盘客户端仍须手动加载。两者均未在真机验证，不匹配 `QCOM0511`、`QCOM0610`、`PNP0C50`，也不提供 HID 输入、键盘认证、MCU 固件升级或电源控制。
 
-`muyui2c` 1.0.0.2 和 `muyuspb` 共用 `../muyu-spb/gclk.h`。D0 只读检查及获准的单帧读取均调用两次无参数 `GCLK`，第二次在映射引擎后、首次读取引擎前。每次要求在 25 ms 超时设置下返回一个 32 位整数，核对 `0x023C0000` 所需位、只读 SE3 分支和 XO 配置。共享分支异常返回零、全一值、缺票、错误或畸形回复都拒绝操作。控制器只接受固件已选好的 XO、400 kHz 分频和 SCL 计数。不会写入 GCC、GENI 时钟选择、分频或 SCL 计数寄存器。`muyukbd` 仍为 1.0.0.1。
+`muyui2c` 1.0.0.3 和 `muyuspb` 共用 `../muyu-spb/gclk.h`。进入 D0 时仅核对时钟，不映射 GENI。每次 `GCLK` 限时 25 ms，检查 `0x023C0000` 所需位、只读 SE3 分支状态与两轮采样共有的 XO 槽位。获准的单帧读取会在映射引擎前后重新检查，且只接受固件已选好的 XO、400 kHz 分频和 SCL 计数。不会写入 GCC、GENI 时钟选择、分频或 SCL 计数寄存器。`muyukbd` 仍为 1.0.0.1。
 
 ## 硬件依据
 
@@ -27,14 +27,14 @@
 ## 集成与真机验证
 
 1. `I2C3` 的 `_CRS` 必须仅含读写引擎 `0x00A8C000 + 0x4000`、只读分支 `0x00118284 + 0x48` 和独占电平中断 `0x184`。共享窗口由 ACPI 提供，控制器不声明也不映射 `Q0CB` 或 `Q0VR`。旧版五资源布局会被拒绝。保留 `MYUI0003` 和子设备 `MYUK0001`。
-2. `pe-work/thp13/i2c-guard/manual/` 内为未签名诊断包。以下命令仅适用于已具备签名和加载条件的平板临时 WinPE，先只加载控制器。
+2. THP19 的 `muyu-pe-init i2c` 重新核对控制器绑定。旧 PE 仅在具备签名和加载条件的平板临时系统中手动加载控制器。
 
 ```bat
 drvload muyui2c\muyui2c.inf
 reg query HKLM\SYSTEM\CurrentControlSet\Services\muyui2c\Parameters
 ```
 
-3. `ProbeStatus` 和 `Result` 必须同时存在且为零。`Result` 的十进制值 1、2、3 表示投票不足或共享分支异常、本地分支关闭、XO 或现有时序不符。4 到 8 表示协议不符、FIFO 不可用、忙、FIFO 参数异常、总线线路或输出状态异常。14 和 15 分别为 GCLK 查询失败和映射失败。遇到上述情况立即停止，记录参数供固件侧排查。PnP 启动成功只代表诊断驱动能运行。
+3. 在 `muyu-i2c.log` 确认 `ClockStatus3` 和 `ClockResult3` 同时存在且为零、`XoMask3` 非零。若任一读数缺失或异常，停止测试。PnP 成功只代表控制器已启动。`ProbeStatus` 和 `Result` 在获准的单帧操作时记录。`Result` 的十进制值 1、2、3 表示投票不足或共享分支异常、本地分支关闭、XO 或现有时序不符。4 到 8 表示协议不符、FIFO 不可用、忙、FIFO 参数异常、总线线路或输出状态异常。14 和 15 分别为 GCLK 查询失败和映射失败。
 4. 仅在已确认键盘供电、固件交接、正确引脚配置及独占权的测试机上继续。第二阶段会临时改写 SE3 本地寄存器并发出一条 `W 0x4C + repeated START + R 68`。`ArmOnce` 默认为零，首次符合要求的请求先清零再执行。下面最后一条命令清除目标未成功打开时可能遗留的许可。
 
 ```bat

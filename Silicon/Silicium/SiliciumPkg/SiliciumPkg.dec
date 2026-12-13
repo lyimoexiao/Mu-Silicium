@@ -58,6 +58,7 @@
   gSiliciumPkgTokenSpaceGuid.PcdRequirePeLogMarker|FALSE|BOOLEAN|0x0000A606
   gSiliciumPkgTokenSpaceGuid.PcdLogPciDiagnostics|FALSE|BOOLEAN|0x0000A607
   gSiliciumPkgTokenSpaceGuid.PcdMuyuRadioDiagnostics|FALSE|BOOLEAN|0x0000A608
+  gSiliciumPkgTokenSpaceGuid.PcdMuyuPanelHandoff|FALSE|BOOLEAN|0x0000A609
 
   #
   # SMBIOS

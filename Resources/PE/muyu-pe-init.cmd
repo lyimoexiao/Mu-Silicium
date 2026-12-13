@@ -14,6 +14,8 @@ if "%~1"=="" (
 set "SPIPKG=qcspi8280"
 if exist "%SystemRoot%\System32\muyu-spi-fifo" set "SPIPKG=muyuspi"
 if /i "%~1"=="adk" goto adk
+if /i "%~1"=="i2c" goto i2c
+if /i "%~1"=="wifi" goto wifi
 if /i "%~1"=="observe" goto observe
 if /i "%~1"=="check" goto check
 if /i "%~1"=="off" goto poweroff
@@ -64,7 +66,57 @@ exit /b 0
 
 :adk
 call :destination
+if exist X:\Muyu\Panel\panel-test.exe X:\Muyu\Panel\panel-test.exe check >>"%DEST%\muyu-panel.log" 2>&1
 goto inventory_adk
+
+:i2c
+if /i not "%PROCESSOR_ARCHITECTURE%"=="ARM64" exit /b 2
+if /i not "%SystemRoot%"=="X:\Windows" exit /b 2
+if not exist X:\Windows\System32\muyu-i2c-clocks exit /b 2
+reg query "HKLM\SYSTEM\CurrentControlSet\Control\MiniNT" >nul 2>&1 || exit /b 2
+reg query "HKLM\SYSTEM\CurrentControlSet\Enum\ACPI\MYUG0735\0" >nul 2>&1 || exit /b 2
+call :destination
+set "LOG=%DEST%\muyu-i2c.log"
+>>"%LOG%" echo ===== muyu THP19 I2C %DATE% %TIME% =====
+set "I2C_RESULT=0"
+for %%S in (muyuspb muyui2c) do (
+  set "PNP_RC=2"
+  (
+    "%SystemRoot%\System32\muyu-devices.exe" --%%S
+    set "PNP_RC=!errorlevel!"
+  ) >>"%LOG%" 2>&1
+  if !PNP_RC! equ 1 call :load %%S
+  if not "!PNP_RC!"=="0" if not "!PNP_RC!"=="1" set "I2C_RESULT=1"
+  set "PNP_RC=2"
+  (
+    "%SystemRoot%\System32\muyu-devices.exe" --%%S
+    set "PNP_RC=!errorlevel!"
+  ) >>"%LOG%" 2>&1
+  if not !PNP_RC! equ 0 set "I2C_RESULT=1"
+  reg query "HKLM\SYSTEM\CurrentControlSet\Services\%%S\Parameters" >>"%LOG%" 2>&1
+)
+>>"%LOG%" echo Controller PnP result=!I2C_RESULT! No peripheral transfers requested.
+"%SystemRoot%\System32\muyu-devices.exe" --report >>"%LOG%" 2>&1
+exit /b !I2C_RESULT!
+
+:wifi
+if /i not "%PROCESSOR_ARCHITECTURE%"=="ARM64" exit /b 2
+if /i not "%SystemRoot%"=="X:\Windows" exit /b 2
+set "WLAN=X:\Muyu\Wlan\wlan.exe"
+if not exist "%WLAN%" exit /b 2
+reg query "HKLM\SYSTEM\CurrentControlSet\Enum\ACPI\MYUG0735\0" >nul 2>&1 || exit /b 2
+call :destination
+set "LOG=%DEST%\muyu-wlan.log"
+>>"%LOG%" echo ===== muyu THP19 Microsoft WLAN %DATE% %TIME% =====
+if exist X:\THP18WLAN (
+  "%WLAN%" status >>"%LOG%" 2>&1
+) else (
+  "%WLAN%" stack-ram-only >>"%LOG%" 2>&1
+)
+set "RESULT=!errorlevel!"
+>>"%LOG%" echo Microsoft WLAN result=!RESULT!
+"%SystemRoot%\System32\muyu-devices.exe" --report >>"%LOG%" 2>&1
+exit /b !RESULT!
 
 :destination
 set "DEST=X:"
@@ -79,7 +131,7 @@ reg query "HKLM\SYSTEM\CurrentControlSet\Enum\ACPI\MYUP0001" >nul 2>&1 || exit /
 call :destination
 set "LOG=%DEST%\muyu-shutdown.log"
 if /i "%DEST%"=="X:" echo USB log unavailable. Take a photo if shutdown fails.
->>"%LOG%" echo [%DATE% %TIME%] THP18 before shutdown
+>>"%LOG%" echo [%DATE% %TIME%] THP19 before shutdown
 "%SystemRoot%\System32\muyu-devices.exe" --report >>"%LOG%" 2>&1
 >>"%LOG%" echo [%DATE% %TIME%] Calling wpeutil shutdown
 echo Requesting shutdown. Keep the USB drive connected until power off.
@@ -123,7 +175,7 @@ set "ADSP_QUERY=skipped"
 set "SSC_QUERY=skipped"
 set "POWER=skipped"
 echo Logging to %LOG%
-echo ===== muyu THP18 %DATE% %TIME% =====>>"%LOG%"
+echo ===== muyu THP19 %DATE% %TIME% =====>>"%LOG%"
 call :observer MYUA0001 muyuadsp
 set "ADSP_LOAD=!errorlevel!"
 if "%ADSP_LOAD%"=="0" (

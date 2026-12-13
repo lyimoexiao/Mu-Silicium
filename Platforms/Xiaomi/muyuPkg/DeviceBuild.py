@@ -28,6 +28,7 @@ def check_hwio_windows(memory_map: str):
         ("GCC", 0x00100000, 0x00200000),
         ("PCIe AHB", 0x01C00000, 0x8000),
         ("PCIe RSCC", 0x01D00000, 0x15000),
+        ("MDSS", 0x0AE00000, 0x00200000),
         ("PCIe AXI", 0x60000000, 0x02000000),
     )
     rows = re.findall(r'\{\s*"([^"]+)"\s*,\s*([^,]+),\s*([^,]+),', memory_map)

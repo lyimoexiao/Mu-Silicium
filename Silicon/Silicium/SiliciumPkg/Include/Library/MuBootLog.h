@@ -21,4 +21,10 @@ MuBootLogSaveIort (
   VOID
   );
 
+EFI_STATUS
+EFIAPI
+MuBootLogTakePdcRequest (
+  VOID
+  );
+
 #endif

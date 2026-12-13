@@ -37,6 +37,8 @@
 #include <Configuration/BootDevices.h>
 
 #include "BootManager.h"
+#include "MuyuLink.h"
+#include "MuyuQup.h"
 
 //
 // Global Variables
@@ -491,6 +493,9 @@ LogUsbDevices (
   CHAR16                       Message[128];
 
   LogConsoleMode ((Event == NULL) ? L"Menu" : L"Ready");
+  if ((Event != NULL) && FixedPcdGetBool (PcdMuyuPanelHandoff)) {
+    MuyuPanelHandoff ();
+  }
   if (FixedPcdGetBool (PcdUseUsbTypeCPartner)) {
     MU_USB_PORT_STATUS Port = { 0 };
     EFI_STATUS         ConfigStatus;
@@ -520,7 +525,15 @@ LogUsbDevices (
     LogRadioDiagnostics ((Event == NULL) ? L"Menu" : L"Ready");
     LogRadioSupplies ((Event == NULL) ? L"Menu" : L"Ready");
     if (Event != NULL) {
+      EFI_STATUS Power;
+      EFI_STATUS Link;
+
       LogRadioMappings ();
+      MuyuQupInspect ();
+      Power = MuyuPdcInspect ();
+      Link = MuyuLinkInspect ();
+      UnicodeSPrint (Message, sizeof (Message), L"WCN7850 THP19 Power=%r RC0=%r LinkTraining=Off", Power, Link);
+      MuBootLogWrite (Message);
     }
   }
 

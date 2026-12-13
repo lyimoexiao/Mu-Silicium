@@ -88,8 +88,13 @@ static NTSTATUS enter(WDFDEVICE device, WDF_POWER_DEVICE_STATE previous)
 {
     UNREFERENCED_PARAMETER(previous);
     MUYU_CONTROLLER *controller = MuyuContext(device);
-    if (!controller->attempted)
-        probe(device, NULL);
+    MUYU_CLOCK clock = {0};
+    NTSTATUS status = inspect_clocks(device, &controller->resources, MUYU_VOTE_MASK, &clock);
+    record(L"ClockVotes3", clock.votes);
+    record(L"SeBranch3", clock.branch);
+    record(L"XoMask3", clock.slot);
+    record(L"ClockResult3", clock.result);
+    record(L"ClockStatus3", status);
     return STATUS_SUCCESS;
 }
 

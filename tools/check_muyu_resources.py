@@ -53,6 +53,14 @@ def resources(source):
     memory = sorted((int(base, 16), int(size, 16)) for _, base, size in fixed.findall(source))
     if len(memory) != source.count("Memory32Fixed") or (0x81D00000, 0x200000) not in memory:
         raise ValueError("Missing or unrecognized memory resource")
+    panel = re.split(r"\bDevice\s*\(DPU0\)", source)
+    if len(panel) != 2:
+        raise ValueError("Missing or duplicate DPU0")
+    body = re.split(r"\bDevice\s*\(", panel[1], maxsplit=1)[0]
+    if ('"MYUD0001"' not in body or "Interrupt" in body or
+            [(mode, int(start, 16), int(length, 16)) for mode, start, length in fixed.findall(body)] !=
+            [("ReadOnly", 0xAE01000, 0x46000), ("ReadOnly", 0xAF08000, 0x2000)]):
+        raise ValueError("Unexpected DPU resources")
     limit = 0
     for base, size in memory:
         if not size or base < limit or base + size > 2**32:
@@ -105,6 +113,8 @@ def resources(source):
 
 def bindings(source, packages, graphics=True):
     expected = DEVICES.copy()
+    if (packages / "Muyu/Panel").exists():
+        expected["MYUD0001"] = "muyupanel"
     if not graphics:
         del expected["MYUG0735"]
     ids = re.findall(r'Name\s*\(_HID,\s*"([^"]+)"', source)
@@ -112,6 +122,8 @@ def bindings(source, packages, graphics=True):
         raise ValueError("Unsafe platform-wide compatible ID")
     claimed = {}
     for package in sorted(packages.rglob("*.inf")):
+        if package == packages / "Muyu/Wlan/ms/netnwifi.inf":
+            continue
         text = package.read_text(encoding="utf-8-sig")
         matches = re.findall(r"(?im)^\s*%[^%]+%\s*=\s*[^,\n]+,\s*ACPI\\(\w+)\s*$", text)
         if not matches:

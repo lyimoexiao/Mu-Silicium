@@ -1,4 +1,4 @@
-# muyu 四路 I²C 手动诊断
+# muyu 四路 I²C 控制器
 
 `muyuspb` 是 Windows ARM64、KMDF 1.33、SpbCx 1.1 的按需启动控制器。一个包匹配四个独立设备实例，每个实例按顺序处理自己的请求。只支持下表中的寄存器选择和重复起始读取。加载、启动和打开连接均不会发起 I²C 传输。
 
@@ -20,7 +20,7 @@
 .\.venv\Scripts\python.exe -B .\pe-work\spb-next\verify.py --build .\pe-work\thp13\spb-guard
 ```
 
-构建只生成未签名文件。手动包在 `pe-work/thp13/spb-guard/manual/muyuspb/`。编译时核对 `pe-work/uke-latest/SOURCE-SNAPSHOT.json` 的 SHA-256、`uke_qup_i2c_hw.c`、头文件和 MIT 许可，包内附 `uke-LICENSE.txt`。只链接硬件辅助函数。未引入 uke 的板级控制器入口、时钟投票、引脚设置、音频所有权或设备 ID。构建不依赖 I²C3 驱动、背光驱动或媒体库。
+构建默认生成未签名文件，传入 `-SignThumbprint` 后分别签署驱动及目录文件。包在输出目录 `manual/muyuspb/`。编译时核对 `pe-work/uke-latest/SOURCE-SNAPSHOT.json` 的 SHA-256、`uke_qup_i2c_hw.c`、头文件和 MIT 许可，包内附 `uke-LICENSE.txt`。只链接硬件辅助函数。未引入 uke 的板级控制器入口、时钟投票、引脚设置、音频所有权或设备 ID。构建不依赖 I²C3 驱动、背光驱动或媒体库。
 
 离线验证需要 `pe-work/i2c/stock/super/lib/modules/i2c-msm-geni.ko`、`pe-work/uke-efi`、`pe-work/media-next/media.asl` 和 `pe-work/adk-diag/verified`。`verify.py` 在输出目录编译 DSDT 与媒体模板副本，核对 MMIO、GSI、AML 校验和、连接描述符、INF、SYS/CAT 摘要、框架版本和 WinPE 导出。`evidence.json` 保存本地输入哈希和板级参数。x64 测试使用模拟 ACPI、模拟 GENI、实际 AML 连接描述符、`muyu-power/backlight.c` 和 `muyu-media/identity.c`，不加载内核驱动。测试中的读数与芯片 ID 均为模拟值。
 
@@ -37,7 +37,9 @@
 | 11 | `0x11E3AC` / `0x11E3B8` | `0x123150` / `0x152010` | `0x0000008F` |
 | 8 | `0x11E004` / `0x11E010` | `0x123150` / `0x152010` | `0x0000001F` |
 
-1.0.0.2 与 I²C3 共用 `gclk.h`。共享字段仅在 ACPI 出现一次。驱动只映射独立分支和引擎。映射引擎前后各调用一次无参数 `GCLK`，每次设置 25 ms 超时并严格检查返回的单个 ULONG、所需投票、本地分支与 XO 配置。共享分支异常时零返回、全一值、错误或格式异常均拒绝操作。两次采样都必须确认引擎当前选择的 XO 槽位。固件必须已设置对应分频与 SCL 时序，驱动不会写入 GCC、GENI 时钟选择、分频和 SCL 计数寄存器。静态校验无法证明操作期间固件持续保持投票。
+1.0.0.3 与 I²C3 共用 `gclk.h`。THP19 同时打包两个控制器时，RAM PE 在 `wpeinit` 后对缺少驱动的实例执行 `drvload`，遇到冲突驱动或异常实例会跳过对应包。`muyu-pe-init i2c` 可重复核对。`muyu-i2c.log` 中的 PnP 结果表示服务绑定和启动情况。进入 D0 后只采样两次共享时钟与本地分支，不映射 GENI。寄存器高四位仅接受原厂 ClockDxe 所用的 0 和 2。`ClockVotes`、`SeBranch`、`XoMask`、`ClockResult`、`ClockStatus` 后缀为十六进制总线号。结果码 0 至 5 分别为时钟检查通过、缺票、分支关闭、无共同 XO 槽位、查询失败和映射失败。缺失字段不能当成零。即使全部通过，也须另行验证设备应答和所有权。
+
+仅在明确授权的外设读取时映射引擎，前后各调用一次无参数 `GCLK`，每次设置 25 ms 超时并严格检查返回的单个 ULONG、所需投票、本地分支与 XO 配置。两次采样都必须确认引擎当前选择的 XO 槽位。固件必须已设置对应分频与 SCL 时序，驱动不会写入 GCC、GENI 时钟选择、分频和 SCL 计数寄存器。静态校验无法证明操作期间固件持续保持投票。
 
 ## 手动测试边界
 

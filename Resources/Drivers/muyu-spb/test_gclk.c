@@ -43,7 +43,7 @@ typedef enum {
 static struct {
     ULONG branch[18], engine[UKE_GENI_SE_SPAN / 4], mask, missing;
     unsigned calls, engineReads, branchReads, maps, live, failMap, when;
-    BOOLEAN writable;
+    BOOLEAN writable, clocksOnly;
     FAULT fault;
 } mock;
 
@@ -57,7 +57,7 @@ static NTSTATUS WdfIoTargetSendIoctlSynchronously(WDFDEVICE target, void *reques
     assert(input->length == sizeof(*query) && sizeof(*query) == 8 && output->length == sizeof(*reply));
     assert(query->Signature == ACPI_EVAL_INPUT_BUFFER_SIGNATURE_V1 && !memcmp(query->MethodName, "GCLK", 4));
     assert(options->flags == WDF_REQUEST_SEND_OPTION_TIMEOUT && options->timeout == 25);
-    assert(++mock.calls <= 2 && mock.maps == mock.calls && !mock.engineReads);
+    assert(++mock.calls <= 2 && mock.maps == (mock.clocksOnly ? 1 : mock.calls) && !mock.engineReads);
     reply->Signature = ACPI_EVAL_OUTPUT_BUFFER_SIGNATURE_V1;
     reply->Count = 1;
     *bytes = reply->Length = sizeof(*reply);
@@ -198,12 +198,40 @@ static void check_guard(BOOLEAN success)
     ++cases;
 }
 
+static void check_clocks(BOOLEAN success)
+{
+    MUYU_CLOCK clock = {0};
+    mock.clocksOnly = TRUE;
+    NTSTATUS status = inspect_clocks(&mock, &resources, mock.mask, &clock);
+    assert(mock.maps == 1 && !mock.engineReads && !mock.live);
+    if (success) {
+        assert(status == STATUS_SUCCESS && mock.calls == 2 && mock.branchReads == 2);
+        assert(clock.result == ClockReady && clock.slot == 1 && clock.votes == mock.mask);
+    } else {
+        assert(!NT_SUCCESS(status) && clock.result != ClockReady && !clock.slot);
+    }
+    ++cases;
+}
+
 int main(void)
 {
     const ULONG masks[] = {0x023C0000, 0x007C0000, 0x10F, 0x8F, 0x1F};
     test_resources();
     for (unsigned pos = 0; pos < 5; ++pos) {
         ULONG mask = masks[pos];
+        setup(mask);
+        check_clocks(TRUE);
+        setup(mask);
+        mock.failMap = 1;
+        check_clocks(FALSE);
+        for (ULONG state = 0; state < 16; ++state) {
+            setup(mask);
+            mock.branch[0] = state << 28;
+            check_clocks(state == 0 || state == 2);
+            setup(mask);
+            mock.branch[0] = state << 28;
+            check_guard(state == 0 || state == 2);
+        }
         for (unsigned when = 1; when <= 2; ++when) {
             for (int fault = Zero; fault <= LostXo; ++fault) {
                 if (fault == Missing)
@@ -212,6 +240,10 @@ int main(void)
                 mock.fault = (FAULT)fault;
                 mock.when = when;
                 check_guard(FALSE);
+                setup(mask);
+                mock.fault = (FAULT)fault;
+                mock.when = when;
+                check_clocks(FALSE);
             }
             for (ULONG bit = 1; bit; bit <<= 1) {
                 if (mask & bit) {

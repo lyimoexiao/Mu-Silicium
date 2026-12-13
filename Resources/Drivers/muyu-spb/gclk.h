@@ -99,7 +99,7 @@ static NTSTATUS sample_clocks(WDFDEVICE device, PULONG branch, ULONG mask, MUYU_
         return STATUS_DEVICE_NOT_READY;
     clock->result = ClockOff;
     clock->branch = READ_REGISTER_ULONG(branch);
-    if (clock->branch == MAXULONG || !UkeI2cIsBranchClockReady(clock->branch, 0))
+    if ((clock->branch & 0xD0000000U) || !UkeI2cIsBranchClockReady(clock->branch, 0))
         return STATUS_DEVICE_NOT_READY;
     clock->result = ClockNoXo;
     ULONG dfs = READ_REGISTER_ULONG(branch + 0x20 / sizeof(ULONG));
@@ -118,6 +118,29 @@ static NTSTATUS sample_clocks(WDFDEVICE device, PULONG branch, ULONG mask, MUYU_
         return STATUS_DEVICE_NOT_READY;
     *xo = slots;
     return STATUS_SUCCESS;
+}
+
+static NTSTATUS inspect_clocks(WDFDEVICE device, const MUYU_RESOURCES *resources, ULONG mask,
+                               MUYU_CLOCK *clock)
+{
+    ULONG first = 0, second = 0;
+    clock->result = ClockMapFailed;
+    clock->branch = MAXULONG;
+    clock->slot = 0;
+    PULONG branch = MmMapIoSpaceEx(resources->branch, MUYU_BRANCH_BYTES, PAGE_READONLY | PAGE_NOCACHE);
+    if (!branch)
+        return STATUS_INSUFFICIENT_RESOURCES;
+    NTSTATUS status = sample_clocks(device, branch, mask, clock, &first);
+    if (status == STATUS_SUCCESS)
+        status = sample_clocks(device, branch, mask, clock, &second);
+    MmUnmapIoSpace(branch, MUYU_BRANCH_BYTES);
+    if (status == STATUS_SUCCESS) {
+        clock->slot = first & second;
+        if (!clock->slot)
+            return STATUS_DEVICE_NOT_READY;
+        clock->result = ClockReady;
+    }
+    return status;
 }
 
 static NTSTATUS guarded_engine(WDFDEVICE device, const MUYU_RESOURCES *resources, ULONG mask,

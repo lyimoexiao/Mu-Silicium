@@ -17,6 +17,21 @@
   PciDiagnostics.c
   MuyuRc0.c
   MuyuRc0.h
+  MuyuPanel.c
+  MuyuPdcRead.c
+  MuyuQup.c
+  MuyuQup.h
+  MuyuPower.c
+  MuyuPower.h
+  MuyuPowerInternal.h
+  MuyuPowerIo.c
+  MuyuPowerNpa.c
+  MuyuLink.c
+  MuyuLink.h
+  MuyuLinkClock.c
+  MuyuLinkConfig.c
+  MuyuLinkInternal.h
+  MuyuLinkPhy.c
   RadioDiagnostics.c
   UsbAdsp.c
   UsbUcsi.c
@@ -59,6 +74,7 @@
   gSiliciumPkgTokenSpaceGuid.PcdLogUsbDevices
   gSiliciumPkgTokenSpaceGuid.PcdLogPciDiagnostics
   gSiliciumPkgTokenSpaceGuid.PcdMuyuRadioDiagnostics
+  gSiliciumPkgTokenSpaceGuid.PcdMuyuPanelHandoff
   gSiliciumPkgTokenSpaceGuid.PcdUseUsbTypeCPartner
   gSiliciumPkgTokenSpaceGuid.PcdUsbSpmiArbiterBase
   gSiliciumPkgTokenSpaceGuid.PcdUsbGlinkInterrupt
@@ -82,6 +98,7 @@
   gEfiPciHostBridgeResourceAllocationProtocolGuid
   gEfiPciEnumerationCompleteProtocolGuid
   gEfiAcpiSdtProtocolGuid
+  gEfiAcpiTableProtocolGuid
   gHardwareInterruptProtocolGuid
   gEfiPartitionInfoProtocolGuid
   gEfiSimpleFileSystemProtocolGuid

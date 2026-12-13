@@ -3,6 +3,7 @@ param(
     [string]$Wdk = "$PSScriptRoot\..\.wdk\c",
     [string]$Sdk = "${env:ProgramFiles(x86)}\Windows Kits\10",
     [string]$Linker,
+    [string]$SignThumbprint,
     [string]$OutDir = "$PSScriptRoot\..\pe-work\spb-next\build"
 )
 
@@ -53,6 +54,15 @@ if ($LASTEXITCODE) { throw 'ARM64 link failed' }
 $inf = Get-Content -Raw -LiteralPath "$source\muyuspb.inf"
 [IO.File]::WriteAllText("$package\muyuspb.inf", ($inf -replace '\r?\n', "`r`n"), [Text.Encoding]::ASCII)
 Copy-Item -LiteralPath "$reference\LICENSE" -Destination "$package\uke-LICENSE.txt"
+$sign = "$Sdk\bin\$kit\x64\signtool.exe"
+if ($SignThumbprint) {
+    & $sign sign /fd SHA256 /sha1 $SignThumbprint "$package\muyuspb.sys"
+    if ($LASTEXITCODE) { throw 'muyuspb binary signing failed' }
+}
 & "$Wdk\bin\$kit\x86\Inf2Cat.exe" "/driver:$package" /os:10_GE_ARM64
 if ($LASTEXITCODE) { throw 'Catalog generation failed' }
+if ($SignThumbprint) {
+    & $sign sign /fd SHA256 /sha1 $SignThumbprint "$package\muyuspb.cat"
+    if ($LASTEXITCODE) { throw 'muyuspb catalog signing failed' }
+}
 Get-FileHash -LiteralPath "$package\muyuspb.sys"

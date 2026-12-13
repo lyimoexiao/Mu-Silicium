@@ -59,6 +59,7 @@ static DeviceGroup groups[] = {
     {L"AmpID",  L"ACPI\\MYUM0001\\", NULL},
     {L"ADSP",   L"ACPI\\MYUA0001\\", NULL},
     {L"GPU",    L"ACPI\\MYUG0735\\", NULL},
+    {L"DPU",    L"ACPI\\MYUD0001\\", NULL},
     {L"Basic",  L"ROOT\\BasicDisplay\\", NULL},
     {L"Render", L"ROOT\\BasicRender\\", NULL},
     {L"WLAN",   wlan_prefix,         NULL},
@@ -583,7 +584,7 @@ static void collect_diagnostics(void)
     BOOL test = GetFileAttributesW(L"X:\\Windows\\System32\\muyu-touch-test") != INVALID_FILE_ATTRIBUTES;
     if (fifo_test()) {
         swprintf(diagnostics, _countof(diagnostics),
-            L"THP18 %ls Touch=%ls %lu Active=%lums Max=%lums Gap=%lu Swap=%lu Forced=%lu Bad=%lu HIDerr=%lu Ports=%ls DPI=%u FAT32=%ls",
+            L"THP19 %ls Touch=%ls %lu Active=%lums Max=%lums Gap=%lu Swap=%lu Forced=%lu Bad=%lu HIDerr=%lu Ports=%ls DPI=%u FAT32=%ls",
             spi_value(L"GpioSpi") ? L"GPIO SPI" : spi_value(L"DmaBlocked") ? L"DMA off" :
                 (spi_value(L"Mode") & 1) ? L"DMA" : spi,
             touch, touch_value(L"Stage"), (touch_value(L"ActiveUs") + 500) / 1000,
@@ -907,7 +908,7 @@ static void finish_calibration(HWND window)
         used += length;
     }
     swprintf(report + used, _countof(report) - used,
-        L"THP18 CalCount=%lu Fit=%d Saved=%d Version=%d Q16=%d,%d,%d,%d,%d,%d\r\n",
+        L"THP19 CalCount=%lu Fit=%d Saved=%d Version=%d Q16=%d,%d,%d,%d,%d,%d\r\n",
         sample_count, valid, saved, mapping.version, mapping.horizontal[0], mapping.horizontal[1],
         mapping.horizontal[2], mapping.vertical[0], mapping.vertical[1], mapping.vertical[2]);
     save_snapshot();
@@ -1008,7 +1009,7 @@ static void start_calibration(HWND owner)
     type.lpszClassName = L"MuyuCalibration";
     if (!RegisterClassW(&type))
         return;
-    HWND window = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, type.lpszClassName, L"muyu THP18",
+    HWND window = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, type.lpszClassName, L"muyu THP19",
         WS_POPUP | WS_VISIBLE, 0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN),
         owner, NULL, type.hInstance, NULL);
     if (window)
@@ -1096,6 +1097,38 @@ static LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM param, LPA
     return DefWindowProcW(window, message, param, data);
 }
 
+static int i2c_state(BOOL keyboard)
+{
+    const wchar_t *service = keyboard ? L"muyui2c" : L"muyuspb";
+    const wchar_t *ports_to_check = keyboard ? L"3" : L"08bc";
+    int state = 0;
+    for (const wchar_t *port = ports_to_check; *port; ++port) {
+        wchar_t id[32], bound[128] = {0};
+        DEVINST node;
+        ULONG flags, problem, bytes = sizeof(bound);
+        swprintf(id, _countof(id), L"ACPI\\MYUI000%lc\\%lc", *port, *port);
+        if (CM_Locate_DevNodeW(&node, id, CM_LOCATE_DEVNODE_NORMAL) != CR_SUCCESS ||
+            CM_Get_DevNode_Status(&flags, &problem, node, 0) != CR_SUCCESS) {
+            wprintf(L"%ls missing or inaccessible\n", id);
+            state = 2;
+            continue;
+        }
+        CONFIGRET result = CM_Get_DevNode_Registry_PropertyW(node, CM_DRP_SERVICE, NULL, bound, &bytes, 0);
+        bound[_countof(bound) - 1] = 0;
+        wprintf(L"%ls flags=%08lX problem=%lu service=%ls query=%lu\n", id, flags, problem, bound, result);
+        if (result == CR_SUCCESS && !_wcsicmp(bound, service) && (flags & DN_STARTED) && !problem)
+            continue;
+        if ((result == CR_NO_SUCH_VALUE || (result == CR_SUCCESS && !*bound)) &&
+            !(flags & DN_STARTED) && problem == CM_PROB_FAILED_INSTALL) {
+            if (!state)
+                state = 1;
+        } else {
+            state = 2;
+        }
+    }
+    return state;
+}
+
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR args, int show)
 {
     (void)previous;
@@ -1106,6 +1139,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR args, int show
         args[--length] = 0;
     if (!wcscmp(args, L"--diagnostic-drive"))
         return diagnostic_drive();
+    if (!wcscmp(args, L"--muyuspb") || !wcscmp(args, L"--muyui2c"))
+        return i2c_state(!wcscmp(args, L"--muyui2c"));
     if (!wcscmp(args, L"--wait-spi") || !wcscmp(args, L"--wait-touch")) {
         BOOL spi = !wcscmp(args, L"--wait-spi");
         const wchar_t *service = spi ? (fifo_test() ? L"muyuspi" : L"qcspi") : L"nt36xxx";

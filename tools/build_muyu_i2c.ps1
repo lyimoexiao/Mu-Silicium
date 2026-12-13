@@ -51,7 +51,7 @@ foreach ($unit in "$source\bus.c","$source\muyui2c.c","$source\muyukbd.c",
 }
 $template = Get-Content -Raw -LiteralPath "$source\diagnostic.inx"
 $packages = @(
-    @{ name='muyui2c'; hardware='MYUI0003'; description='QUP0 SE3 I2C'; field='ArmOnce'; dependency='SpbCx'; version='1.0.0.2' },
+    @{ name='muyui2c'; hardware='MYUI0003'; description='QUP0 SE3 I2C'; field='ArmOnce'; dependency='SpbCx'; version='1.0.0.3' },
     @{ name='muyukbd'; hardware='MYUK0001'; description='Nanosic 803'; field='HeaderValid'; dependency='muyui2c'; version='1.0.0.1' }
 )
 foreach ($spec in $packages) {

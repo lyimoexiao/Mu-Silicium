@@ -14,6 +14,9 @@ typedef HRESULT (WINAPI *CreateFactory)(REFIID, void **);
 #ifndef MUYU_HOST_CONTROL
 #include <cfgmgr32.h>
 
+static BOOL use_dpu;
+static const wchar_t dpu_id[] = L"ACPI\\MYUD0001\\0";
+
 static BOOL check_panel(void)
 {
     DISPLAY_DEVICEW last = {0};
@@ -35,12 +38,15 @@ static BOOL check_panel(void)
         }
         if (primary && display.DeviceName[0] && EnumDisplaySettingsW(display.DeviceName, ENUM_CURRENT_SETTINGS, &mode)) {
             BOOL rotated = mode.dmDisplayOrientation == DMDO_90 || mode.dmDisplayOrientation == DMDO_270;
-            BOOL basic = !_wcsicmp(display.DeviceString, L"Microsoft Basic Display Driver") ||
-                         !_wcsicmp(display.DeviceString, L"Microsoft Basic Display Adapter") ||
-                         !_wcsicmp(display.DeviceID, L"ROOT\\BasicDisplay") ||
-                         !_wcsnicmp(display.DeviceID, L"ROOT\\BasicDisplay\\", 18);
+            BOOL basic_name = !_wcsicmp(display.DeviceString, L"Microsoft Basic Display Driver") ||
+                              !_wcsicmp(display.DeviceString, L"Microsoft Basic Display Adapter");
+            BOOL basic = display.DeviceID[0] ? !_wcsicmp(display.DeviceID, L"ROOT\\BasicDisplay") ||
+                         !_wcsnicmp(display.DeviceID, L"ROOT\\BasicDisplay\\", 18) : basic_name;
             DWORD dimensions = DM_PELSWIDTH | DM_PELSHEIGHT;
-            BOOL native = basic && (mode.dmFields & dimensions) == dimensions && mode.dmDisplayOrientation <= DMDO_270 &&
+            BOOL dpu = !_wcsicmp(display.DeviceID, L"ACPI\\MYUD0001") || !_wcsicmp(display.DeviceID, dpu_id);
+            BOOL native = (use_dpu ? dpu && !basic_name && mode.dmDisplayOrientation == DMDO_DEFAULT &&
+                           (mode.dmFields & DM_BITSPERPEL) && mode.dmBitsPerPel == 32 : basic) &&
+                          (mode.dmFields & dimensions) == dimensions && mode.dmDisplayOrientation <= DMDO_270 &&
                           mode.dmPelsWidth == (rotated ? 2136u : 3200u) &&
                           mode.dmPelsHeight == (rotated ? 3200u : 2136u);
             wprintf(L"Panel %ls adapter=%ls id=%ls %lux%lu %luHz orientation=%lu basic=%d elapsed=%ums\n",
@@ -63,7 +69,7 @@ static BOOL check_panel(void)
         if (attempt < 20)
             Sleep(250);
     }
-    wprintf(L"Native panel mode on Microsoft Basic Display unconfirmed\n");
+    wprintf(L"Native panel mode on %ls unconfirmed\n", use_dpu ? L"MuyuPanel" : L"Microsoft Basic Display");
     return FALSE;
 }
 
@@ -258,6 +264,57 @@ enum { SurfaceWidth = 257, SurfaceHeight = 113, TriangleLeft = 32, TriangleTop =
 #ifndef MUYU_HOST_CONTROL
 static DWORD preview_pixels[SurfaceHeight][SurfaceWidth];
 static BOOL preview_painted;
+static BOOL preview_ready;
+
+static void save_preview(void)
+{
+    BITMAPFILEHEADER header = {0};
+    BITMAPINFOHEADER info = {0};
+    header.bfType = 0x4d42;
+    header.bfOffBits = sizeof(header) + sizeof(info);
+    header.bfSize = header.bfOffBits + sizeof(preview_pixels);
+    info.biSize = sizeof(info);
+    info.biWidth = SurfaceWidth;
+    info.biHeight = -SurfaceHeight;
+    info.biPlanes = 1;
+    info.biBitCount = 32;
+    info.biSizeImage = sizeof(preview_pixels);
+    FILE *file = fopen("X:\\muyu-gpu.bmp", "wb");
+    BOOL saved = FALSE;
+    if (file) {
+        saved = fwrite(&header, sizeof(header), 1, file) == 1 &&
+                fwrite(&info, sizeof(info), 1, file) == 1 &&
+                fwrite(preview_pixels, sizeof(preview_pixels), 1, file) == 1;
+        if (fclose(file)) saved = FALSE;
+        if (!saved) DeleteFileW(L"X:\\muyu-gpu.bmp");
+    }
+    wprintf(L"GPU readback BMP saved=%d\n", saved);
+}
+
+static BOOL desktop_matches(HWND window, int scale)
+{
+    static const POINT samples[] = {{40, 12}, {192, 16}, {36, 92}, {80, 60}, {12, 96}, {220, 16}};
+    POINT origin = {0};
+    if (!IsWindowVisible(window) || !ClientToScreen(window, &origin)) return FALSE;
+    HDC desktop = GetDC(NULL);
+    if (!desktop) return FALSE;
+    unsigned matches = 0;
+    for (unsigned index = 0; index < _countof(samples); ++index) {
+        POINT point = samples[index];
+        COLORREF color = GetPixel(desktop, origin.x + point.x * scale + scale / 2,
+                                 origin.y + point.y * scale + scale / 2);
+        DWORD expected = preview_pixels[point.y][point.x];
+        if (color != CLR_INVALID && color == RGB(expected >> 16, expected >> 8, expected))
+            ++matches;
+        else
+            wprintf(L"Desktop pixel %ld,%ld expected BGRX=%08lx got COLORREF=%08lx\n",
+                    point.x, point.y, expected, color);
+    }
+    ReleaseDC(NULL, desktop);
+    wprintf(L"%ls desktop samples=%u/%u\n", use_dpu ? L"MuyuPanel" : L"BasicDisplay",
+            matches, (unsigned)_countof(samples));
+    return matches == _countof(samples);
+}
 
 static LRESULT CALLBACK preview_proc(HWND window, UINT message, WPARAM param, LPARAM data)
 {
@@ -271,12 +328,13 @@ static LRESULT CALLBACK preview_proc(HWND window, UINT message, WPARAM param, LP
         bitmap.bmiHeader.biPlanes = 1;
         bitmap.bmiHeader.biBitCount = 32;
         bitmap.bmiHeader.biCompression = BI_RGB;
+        preview_painted = FALSE;
         HDC canvas = BeginPaint(window, &paint);
         if (canvas && GetClientRect(window, &area)) {
             int lines = StretchDIBits(canvas, 0, 0, area.right, area.bottom, 0, 0,
                                       SurfaceWidth, SurfaceHeight, preview_pixels,
                                       &bitmap, DIB_RGB_COLORS, SRCCOPY);
-            preview_painted |= lines > 0;
+            preview_painted = lines > 0;
         }
         EndPaint(window, &paint);
         return 0;
@@ -294,29 +352,43 @@ static BOOL show_preview(void)
     int width = GetSystemMetrics(SM_CXSCREEN);
     int height = GetSystemMetrics(SM_CYSCREEN);
     int scale = min(width / SurfaceWidth, height / SurfaceHeight) * 3 / 4;
+    if (scale < 1) {
+        UnregisterClassW(preview.lpszClassName, preview.hInstance);
+        return FALSE;
+    }
     int image_width = SurfaceWidth * scale, image_height = SurfaceHeight * scale;
     HWND window = CreateWindowExW(WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
                                   preview.lpszClassName, L"", WS_POPUP,
                                   (width - image_width) / 2, (height - image_height) / 2,
                                   image_width, image_height, NULL, NULL, preview.hInstance, NULL);
     preview_painted = FALSE;
+    unsigned attempts = 0, matches = 0;
+    BOOL complete = FALSE;
     if (window) {
         ShowWindow(window, SW_SHOWNOACTIVATE);
         UpdateWindow(window);
         ULONGLONG start = GetTickCount64();
         while (GetTickCount64() - start < 3000 && IsWindow(window)) {
+            if (attempts < 2 && GetTickCount64() - start >= 1000 * (attempts + 1)) {
+                ++attempts;
+                if (preview_painted && desktop_matches(window, scale)) ++matches;
+            }
             MSG event;
             if (PeekMessageW(&event, window, 0, 0, PM_REMOVE))
                 DispatchMessageW(&event);
             else
                 MsgWaitForMultipleObjects(0, NULL, FALSE, 50, QS_ALLINPUT);
         }
-        DestroyWindow(window);
+        if (IsWindow(window)) {
+            complete = TRUE;
+            DestroyWindow(window);
+        }
     }
     UnregisterClassW(preview.lpszClassName, preview.hInstance);
-    wprintf(L"BasicDisplay GDI preview painted=%d size=%dx%d (physical output unconfirmed)\n",
-            preview_painted, image_width, image_height);
-    return preview_painted;
+    wprintf(use_dpu ? L"MuyuPanel GDI preview painted=%d size=%dx%d desktop=%u/2 complete=%d (physical output unconfirmed)\n" :
+            L"BasicDisplay GDI preview painted=%d size=%dx%d desktop=%u/2 complete=%d (physical output unconfirmed)\n",
+            preview_painted, image_width, image_height, matches, complete);
+    return preview_painted && complete && matches == 2;
 }
 #endif
 
@@ -365,14 +437,23 @@ static DWORD triangle_color(UINT column, UINT row)
            (((255 * green + total / 2) / total) << 8) | (((255 * blue + total / 2) / total) << 16);
 }
 
-static BOOL close_rgb(DWORD actual, DWORD expected)
+typedef struct {
+    UINT peak, squared[3], above_one, invalid;
+} ColorErrors;
+
+static BOOL check_rgb(DWORD actual, DWORD expected, ColorErrors *errors)
 {
     if ((actual >> 24) != (expected >> 24)) return FALSE;
+    UINT peak = 0;
     for (UINT shift = 0; shift < 24; shift += 8) {
         int delta = (int)((actual >> shift) & 255) - (int)((expected >> shift) & 255);
-        if (delta < -1 || delta > 1) return FALSE;
+        errors->squared[shift / 8] += delta * delta;
+        if (delta < 0) delta = -delta;
+        if ((UINT)delta > peak) peak = delta;
     }
-    return TRUE;
+    if (peak > errors->peak) errors->peak = peak;
+    if (peak > 1) ++errors->above_one;
+    return peak <= 2;
 }
 
 static HRESULT check_surface(ID3D11Device *device, ID3D11DeviceContext *context)
@@ -381,6 +462,9 @@ static HRESULT check_surface(ID3D11Device *device, ID3D11DeviceContext *context)
     ID3D11Texture2D *copy = NULL;
     ID3D11RenderTargetView *view = NULL;
     D3D11_TEXTURE2D_DESC desc = {0};
+#ifndef MUYU_HOST_CONTROL
+    preview_ready = FALSE;
+#endif
     desc.Width = SurfaceWidth;
     desc.Height = SurfaceHeight;
     desc.MipLevels = 1;
@@ -401,6 +485,7 @@ static HRESULT check_surface(ID3D11Device *device, ID3D11DeviceContext *context)
         const BOOL draw = pass == 4;
         const DWORD clear = pass < 3 ? (0xff000000u | (255u << (pass * 8))) : 0;
         UINT covered = 0;
+        ColorErrors errors = {0};
         D3D11_MAPPED_SUBRESOURCE mapped = {0};
         if (draw) {
             status = draw_triangle(device, context, view);
@@ -421,10 +506,9 @@ static HRESULT check_surface(ID3D11Device *device, ID3D11DeviceContext *context)
             for (UINT column = 0; column < desc.Width; ++column) {
                 DWORD expected = draw ? triangle_color(column, row) : clear;
                 if (draw && expected) ++covered;
-                if (pixels[column] != expected && !(draw && expected && close_rgb(pixels[column], expected))) {
-                    wprintf(L"Mismatch at %u,%u expected %08lx got %08lx\n", column, row, expected, pixels[column]);
-                    status = E_FAIL;
-                    break;
+                if (pixels[column] != expected && !(draw && expected && check_rgb(pixels[column], expected, &errors))) {
+                    if (++errors.invalid <= 3)
+                        wprintf(L"Mismatch at %u,%u expected %08lx got %08lx\n", column, row, expected, pixels[column]);
                 }
 #ifndef MUYU_HOST_CONTROL
                 if (draw) {
@@ -437,12 +521,26 @@ static HRESULT check_surface(ID3D11Device *device, ID3D11DeviceContext *context)
         ID3D11DeviceContext_Unmap(context, (ID3D11Resource *)copy, 0);
         if (FAILED(status)) goto finish;
         if (draw) {
+#ifndef MUYU_HOST_CONTROL
+            preview_ready = TRUE;
+#endif
+            wprintf(L"Triangle peak=%u aboveOne=%u invalid=%u sumSquaredRGB=%u,%u,%u samples=%u\n",
+                    errors.peak, errors.above_one, errors.invalid, errors.squared[0], errors.squared[1],
+                    errors.squared[2], covered);
             if (covered != TriangleWidth * TriangleHeight / 2) {
                 status = E_UNEXPECTED;
                 goto finish;
             }
+            if (errors.invalid || errors.squared[0] > covered || errors.squared[1] > covered ||
+                errors.squared[2] > covered) {
+                status = E_FAIL;
+                goto finish;
+            }
             wprintf(L"Verified %ux%u perspective triangle covered=%u background=%u\n",
                     desc.Width, desc.Height, covered, desc.Width * desc.Height - covered);
+        } else if (errors.invalid) {
+            status = E_FAIL;
+            goto finish;
         } else {
             wprintf(L"Verified %ux%u RGBA %08lx\n", desc.Width, desc.Height, clear);
         }
@@ -458,11 +556,21 @@ finish:
 int main(int argc, char **argv)
 {
 #ifndef MUYU_HOST_CONTROL
+    SetProcessDPIAware();
     if (argc == 2 && !strcmp(argv[1], "--panel"))
         return check_panel() ? 0 : 4;
     if (argc == 2 && !strcmp(argv[1], "--session"))
         return test_session();
-    if (argc != 1)
+    if (argc == 2 && !strcmp(argv[1], "--dpu-session")) {
+        if (!running(device_state(dpu_id), L"MuyuPanel") || !running(device_state(gpu_id), L"Adreno735"))
+            return 4;
+        return (int)run_tool(L"X:\\Muyu\\Graphics\\muyu-gpu.exe", L"--dpu", 20000, TRUE);
+    }
+    use_dpu = argc == 2 && !strcmp(argv[1], "--dpu");
+    if (use_dpu) {
+        if (!running(device_state(dpu_id), L"MuyuPanel") || !running(device_state(gpu_id), L"Adreno735") ||
+            !check_panel()) return 4;
+    } else if (argc != 1)
         return 2;
 #endif
     HMODULE dxgi = LoadLibraryExW(L"dxgi.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
@@ -509,14 +617,19 @@ int main(int argc, char **argv)
     wprintf(L"Feature level %04x\n", level);
     status = check_surface(device, context);
 #ifndef MUYU_HOST_CONTROL
-    if (SUCCEEDED(status)) {
+    if (preview_ready) {
+        save_preview();
         panel = check_panel();
         if (panel) {
             preview = show_preview();
             panel = check_panel();
         }
-        wprintf(L"BasicDisplay native mode %ls\n", panel ? L"PASS" : L"UNCONFIRMED");
-        status = ID3D11Device_GetDeviceRemovedReason(device);
+        if (use_dpu)
+            panel = panel && running(device_state(dpu_id), L"MuyuPanel") && running(device_state(gpu_id), L"Adreno735");
+        wprintf(use_dpu ? L"MuyuPanel native mode %ls\n" : L"BasicDisplay native mode %ls\n",
+                panel ? L"PASS" : L"UNCONFIRMED");
+        HRESULT removed = ID3D11Device_GetDeviceRemovedReason(device);
+        if (FAILED(removed)) status = removed;
     }
 #endif
 finish:

@@ -190,6 +190,7 @@ transfer = stub + r'''
 ''' + types + r'''
 static ULONG pins[4096], phase, position, blocks, timeout_block, selected;
 static ULONG wire, rejection, ordered_ticks, writing;
+static ULONG samples, edges, barriers;
 static ULONGLONG ticks;
 static UCHAR frame[TOUCH_READ_BYTES], data[TOUCH_READ_BYTES+2];
 static MUYU_SPI bus;
@@ -210,6 +211,7 @@ static ULONGLONG tick(void) {
 }
 #define KeQueryInterruptTimePrecise(counter) tick()
 static void MemoryBarrier(void) {
+    ++barriers;
     if(phase) {
         assert((!bus.use_ordered && (phase==1 || phase==3)) ||
                (bus.gpio_v14 && bus.use_ordered && phase==1));
@@ -217,6 +219,7 @@ static void MemoryBarrier(void) {
     } else assert(!position);
 }
 static void WriteULongNoFence(volatile ULONG *address, ULONG value) {
+    ++edges;
     assert(address==pins+2049 && *address!=value && !pins[3073]);
     if(value) {
         assert(!phase && value==2);
@@ -229,6 +232,7 @@ static void WriteULongNoFence(volatile ULONG *address, ULONG value) {
     *address=value;
 }
 static ULONG ReadULongNoFence(const volatile ULONG *address) {
+    ++samples;
     assert(address==pins+1 && phase==2 && position<8*wire);
     phase=bus.use_ordered ? 4 : 3;
     return 0xfffffffeU | ((frame[position/8] >> (7-position%8)) & 1);
@@ -249,6 +253,7 @@ static void write_reg(PULONG base, ULONG offset, ULONG value) {
         assert(!phase && (pins[3073] ? !value : writing));
     } else {
         assert(offset==PIN_CLOCK+4 && !pins[3073] && pins[2049]!=value);
+        ++edges;
         if(value) {
             assert(!phase && position<8*wire);
             if(writing) assert(pins[1025]==((bus.buffer[position/8]>>(7-position%8))&1)*2);
@@ -263,6 +268,7 @@ static void write_reg(PULONG base, ULONG offset, ULONG value) {
 }
 static ULONG read_reg(PULONG base, ULONG offset) {
     assert(!writing && base==pins && offset==PIN_MISO+4 && phase==1);
+    ++samples;
     phase=2;
     return 0xfffffffeU | ((frame[position/8] >> (7-position%8)) & 1);
 }
@@ -293,7 +299,7 @@ static void reset(void) {
 static void transfer_frame(ULONG length, NTSTATUS expected) {
     memset(data,0x5a,sizeof(data));
     wire=length;
-    position=blocks=0;
+    position=blocks=samples=edges=barriers=0;
     ULONG early=bus.stats.early_rejects;
     assert(gpio_exchange(&bus,length,TRUE)==expected);
     ULONG bytes=timeout_block ? min(64*timeout_block,length) : length;
@@ -301,6 +307,7 @@ static void transfer_frame(ULONG length, NTSTATUS expected) {
         assert(expected==STATUS_DEVICE_DATA_ERROR && length==5138 && bus.gpio_v14);
         bytes=320;
     }
+    assert(samples==8*bytes && edges==2*samples);
     assert(position==8*bytes && !memcmp(frame,bus.buffer,bytes) && data[0]==0x5a);
     for(unsigned index=bytes+1;index<sizeof(data);index++) assert(data[index]==0x5a);
     assert(!phase && !pins[2049] && pins[3073]==2 && !pins[1025]);
@@ -468,6 +475,34 @@ static void set_words(ULONG words) {
     }
     assert(gpio_valid_header(frame+258));
 }
+static void check_gpio_budget(void) {
+    for(ULONG ordered=0;ordered<2;++ordered) {
+        prepare_frame(TRUE);
+        bus.use_ordered=ordered;
+        bus.stats.trial_guard=GPIO_GUARD_SHAPE;
+        bus.stats.shape_fields=0x03283c04;
+        frame[282]=4;
+        transfer_frame(5138,STATUS_SUCCESS);
+        assert(bus.use_ordered==ordered && samples+edges==123312 && blocks==81);
+        assert(barriers==1+(2-ordered)*samples);
+        printf("GPIO ordered=%u short: edges=%u samples=%u barriers=%u\n",ordered,edges,samples,barriers);
+        frame[258]=0;
+        transfer_frame(5138,STATUS_DEVICE_DATA_ERROR);
+        assert(!bus.use_ordered && samples+edges==7680 && blocks==5);
+        assert(bus.early_pending && bus.stats.early_saved_bytes==4818);
+        frame[258]=0xa5;
+        transfer_frame(5435,STATUS_SUCCESS);
+        assert(!bus.early_pending && !bus.stats.early_failures && samples+edges==130440 && blocks==85);
+    }
+    prepare_frame(TRUE);
+    bus.trial_frames=0;
+    for(ULONG pair=0;pair<GPIO_TRIAL_PAIRS;++pair) {
+        gpio_select_read(&bus,43116);
+        gpio_select_read(&bus,pair<3 ? 43115 : 43418);
+    }
+    assert(!selected && !bus.use_ordered && bus.stats.ordered_wins==3);
+    puts("PASS GPIO short/early/full MMIO counts and THP19 median/three-win rejection");
+}
 static void check_wire_formats(void) {
     const ULONG illegal[]={0,1,0x4be,0x4c0,0x508,0x50a,0x104bf,0x01000509,MAXULONG};
     for(ULONG variant=0;variant<2;++variant) {
@@ -622,6 +657,7 @@ static void check_tail_timeout(void) {
 }
 int main(void) {
     setbuf(stdout,NULL);
+    check_gpio_budget();
     check_wire_formats();
     check_bounded_recovery();
     check_early_recovery();

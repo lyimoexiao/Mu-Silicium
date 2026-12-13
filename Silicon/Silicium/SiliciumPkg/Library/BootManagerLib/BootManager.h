@@ -31,4 +31,10 @@ LogRadioDiagnostics (IN CONST CHAR16 *Phase);
 VOID
 LogRadioMappings (VOID);
 
+VOID
+MuyuPanelHandoff (VOID);
+
+EFI_STATUS
+MuyuPdcInspect (VOID);
+
 #endif /* _PLATFORM_BOOT_MANAGER_H_ */

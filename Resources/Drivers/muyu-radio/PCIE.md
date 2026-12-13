@@ -2,7 +2,16 @@
 
 ## 结论
 
-同批次备份确定了 AP 稳压器和 WLAN PDC 两组电压的不同用途。`cnss2.ko` 的 OF 表、PCI 表和主线设备树支持预期 ID `17CB:1107`。原厂 Android 留下了五次 RC0 建链和加载板文件的记录。微软更新目录中的 Qualcomm `1.0.4392.1500` 有原生 Windows ARM64 `PCI\VEN_17CB&DEV_1107` 通用项。Windows 日志中仍无 PCI 实例，未取得实际 REV、SUBSYS 或无线收发结果。当前库只计算供电策略、配置读取计划和映射，未实现硬件访问或安装根桥。
+同批次备份确定了 AP 稳压器和 WLAN PDC 两组电压的不同用途。`cnss2.ko` 的 OF 表、PCI 表和主线设备树支持预期 ID `17CB:1107`。原厂 Android 留下了五次 RC0 建链和加载板文件的记录。微软更新目录中的 Qualcomm `1.0.4392.1500` 有原生 Windows ARM64 `PCI\VEN_17CB&DEV_1107` 通用项。THP18 的 Windows 日志中仍无 PCI 实例，未取得实际 REV、SUBSYS 或无线收发结果。
+
+## THP19 启动检查
+
+`ReadyToBoot` 调用 `MuyuPdcInspect()` 和 `MuyuLinkInspect()`。在 `muyu-boot.log` 中按以下顺序查看同一次启动的记录。
+
+1. 受保护的 PDC 读取仅在诊断盘根目录存在 `muyu-pdc.once` 且内容为单个 ASCII 字符 `1` 时尝试。固件先改写为 `0`、刷新并回读，再记录 `WLAN PDC single attempt`。任一步失败都会跳过 SCM。原厂协议的单次调用可能阻塞，重启后不会自动重复。`WLAN PDC SCM` 中 `Available=1` 后只通过原厂服务读取白名单内的地址。两轮完整采样共 226 次。首个读错误会停止检查，不改用直接 MMIO。`Read` 单独记录读取状态，`Power` 记录供电预检结果。`Power PDC` 记录失败位置，`Power SDAM` 和 `Radio Ready PMIC` 提供板级配置和稳压器状态。
+2. `RC0 Inspect` 与 `RC0 CESTA` 记录窗口、占用状态、互连、时钟表和资源查询结果。`WCN7850 THP19` 汇总供电与 RC0 预检状态。固件保留 `LinkTraining=Off`，不会申请电源、切换引脚或启动链路。仍需解决共享时钟仲裁、CESTA 释放和电源域超时。
+3. `muyu-pe.log` 记录 PCI 根桥和 `WLAN_ID`。`bridge/` 仅提供受限配置读取逻辑和离线测试。Windows 还需要可处理失链的配置访问后端、DMA 映射和中断路由。不能用 `0x60000000` 直接发布线性 MCFG。
+4. 含 `X:\Muyu\Wlan` 的诊断 PE 会在 `wpeinit` 后启动微软无线组件的内存测试，记录 `muyu-wlan.log`。`muyu-pe-init wifi` 可复查服务状态。该路径不会安装高通无线网卡包。组件启动成功、PCI 设备出现、网卡驱动绑定和实际联网须分别确认。
 
 ## 实机检查顺序
 
@@ -26,7 +35,7 @@ Menu 阶段无根桥且只有一个 CmdDb 提供者时，先核对原厂协议�
 
 1. 在同一次启动的 `muyu-boot.log` 中比较 `Root`、`Host`、`Enum`、`Io`、`Clock`。它们分别统计 RootBridgeIo、HostBridgeResourceAllocation、PciEnumerationComplete、PciIo 和 Qualcomm Clock 协议句柄。`0` 表示未找到，`-1` 表示查询失败。`Root` 与 `Io` 各记录前四条路径。`UsbHc=Success` 表示同一句柄提供 USB 主控协议，可能来自 xHCI 仿真。仅凭 `Io` 非零无法判断 PCIe 已建链。
 2. `ACPI=Success` 表示已完成表头遍历。此时 `MCFG` 和 `IORT` 是表头声明的字节数，`0` 表示未找到。`PCI GCD Type/Owned` 按十六进制地址列出 PARF、PHY、DBI/ELBI、iATU、配置窗口和控制器状态区首地址的 GCD 类型及是否有分配者。`0` 为不存在，`3` 为 MMIO，`-1/-1` 为查询失败。首地址的描述符无法证明整个范围可访问或已供电。
-3. 在 `muyu-pe.log` 中比对 `PCI roots`、`MCFGBytes`、`IORTBytes`、`WLAN_ID`。根桥计数为已启动数和存在数。确认实际端点、板级 ID 和中断及 DMA 路由后再验证驱动绑定。`Configured services` 只检查注册表启动配置。当前诊断 PE 缺少 WiFiCx、NativeWifiP 和 WlanSvc，联网测试需要含这些组件的 ARM64 Windows。
+3. 在 `muyu-pe.log` 中比对 `PCI roots`、`MCFGBytes`、`IORTBytes`、`WLAN_ID`。根桥计数为已启动数和存在数。确认实际端点、板级 ID 和中断及 DMA 路由后再验证驱动绑定。`Configured services` 只检查注册表启动配置。早期基础 PE 缺少 WiFiCx、NativeWifiP 和 WlanSvc。
 
 ## 独立验证
 
@@ -54,7 +63,7 @@ IORT 检查针对本板预期的单段、APPS SMMUv2、单 ITS 拓扑。依据 `
 
 ## Windows 包
 
-`wlan/` 提供独立的 ARM64 WinPE 测试程序和构建脚本。它从本地 Windows 镜像的恢复环境组件库提取对应 26100.1 的微软文件，复核签名、驱动依赖和目标 PE 导入。测试包与 `boot.wim` 分开，不随系统启动。仓库不含微软文件、高通固件、驱动包或板级数据。
+`wlan/` 提供独立的 ARM64 WinPE 测试程序和构建脚本。它从本地 Windows 镜像的恢复环境组件库提取对应 26100.1 的微软文件，复核签名、驱动依赖和目标 PE 导入。以下手动流程供没有集成 `X:\Muyu\Wlan` 的 PE 使用。仓库不含这些微软文件、高通无线固件、驱动包或板级数据。
 
 从仓库根目录构建，准备 `packages/install.wim` 索引 3、`pe-work/radio/catalog/d8265830-14dc-43bb-9a44-33e654974577.cab`、wimlib、7-Zip、Windows SDK 26100、LLVM 和安装了 `pefile`、`python-registry` 的 Python。构建脚本固定核对本轮安装镜像、WinRE 及 CAB 的摘要。`MUYU_PE_WIM` 指向要验证的实际 PE，`MUYU_WLAN_DIR` 为新的输出目录。
 

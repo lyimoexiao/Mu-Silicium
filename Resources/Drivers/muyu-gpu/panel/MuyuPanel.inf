@@ -1,0 +1,50 @@
+[Version]
+Signature="$WINDOWS NT$"
+Class=Display
+ClassGuid={4D36E968-E325-11CE-BFC1-08002BE10318}
+Provider=%Provider%
+DriverVer=12/13/2026,1.0.0.19
+CatalogFile=MuyuPanel.cat
+PnpLockdown=1
+
+[Manufacturer]
+%Provider%=Panel,NTarm64.10.0...26100
+
+[Panel.NTarm64.10.0...26100]
+%Device%=PanelInstall,ACPI\MYUD0001
+
+[PanelInstall.NT]
+FeatureScore=F8
+CopyFiles=PanelCopy
+AddReg=PanelInfo
+
+[PanelInstall.NT.Services]
+AddService=MuyuPanel,0x00000002,PanelService
+
+[PanelService]
+DisplayName=%Device%
+ServiceType=1
+StartType=3
+ErrorControl=1
+LoadOrderGroup=Video
+ServiceBinary=%13%\MuyuPanel.sys
+
+[PanelInfo]
+HKR,,HardwareInformation.AdapterString,0x00000000,%Device%
+HKR,,HardwareInformation.ChipType,0x00000000,"Qualcomm DPU (firmware scanout)"
+
+[DestinationDirs]
+PanelCopy=13
+
+[PanelCopy]
+MuyuPanel.sys
+
+[SourceDisksNames]
+1=%Device%,,,
+
+[SourceDisksFiles]
+MuyuPanel.sys=1
+
+[Strings]
+Provider="muyu development"
+Device="muyu Dual DSI Panel (3200x2136)"
