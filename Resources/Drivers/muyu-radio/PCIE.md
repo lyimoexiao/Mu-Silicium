@@ -10,6 +10,8 @@ muyu 的 `PcdLogPciDiagnostics` 随 `PcdLogUsbDevices` 启用。EFI 在 BootMenu
 
 THP16 在 muyu 启用 `PcdMuyuRadioDiagnostics`。仅在 GCD 确认 MMIO 覆盖、支持且启用 UC、可读、无已登记所有者时读取四个 GCC 投票字及 11 个 TLMM 引脚。`Radio Menu` 和 `Radio Ready` 中的 `FFFFFFFF` 表示无法确认。此路径不访问 PCI 配置空间、控制器或电源时序寄存器。它没有开启时钟、初始化 PHY、建立链路或安装 PCI 根桥。
 
+THP16.1 修复了早于 BootMenu 的 `Clock_InitBases failed`。`ClockDxe` 请求 `0x00100000` 起的 2 MiB GCC 窗口。原先单独声明的 `0x00152000` 页将其切开，导致整段 `SetMemorySpaceAttributes` 失败。现在由原厂驱动建立映射，诊断只查询已有描述符。构建前会检查 GCC、PCIe AHB、RSCC 和 AXI 窗口是否被静态描述符切开。
+
 `Radio Ready GCD` 按页记录三个十六进制掩码。`MMIO` 表示完整覆盖，`UC` 表示满足上述缓存和读权限条件，`Owned` 表示有镜像或设备句柄。低六位依次对应 `0x01D01000` 起的六页 CRM，位 6–9 对应 `0x01D07000` 起的四页 SM。位 10 为 GCC `0x00152000`，位 11 为 GPIO 33 `0x0F121000`。掩码仅描述映射，不能证明供电、访问许可或所有权已转交。
 
 1. 在同一次启动的 `muyu-boot.log` 中比较 `Root`、`Host`、`Enum`、`Io`、`Clock`。它们分别统计 RootBridgeIo、HostBridgeResourceAllocation、PciEnumerationComplete、PciIo 和 Qualcomm Clock 协议句柄。`0` 表示未找到，`-1` 表示查询失败。`Root` 与 `Io` 各记录前四条路径。`UsbHc=Success` 表示同一句柄提供 USB 主控协议，可能来自 xHCI 仿真。仅凭 `Io` 非零无法判断 PCIe 已建链。
@@ -77,7 +79,7 @@ Microsoft Update Catalog ID 为 `d8265830-14dc-43bb-9a44-33e654974577`。CAB SHA
 
 1. 原厂 `Resources/DTBs/muyu.dts` 第 17075 行为 RC0，第 28617 行为 `cnss-kiwi`。主线 `sm8635-xiaomi-muyu.dts` 第 427、1320、1332、1347 行给出 PMU、根端口、端点与 PHY。`pe-work/uke-efi/Platforms/Xiaomi/ukePkg/Acpi/UkePeripherals.asl` 及 `pe-work/uke-latest/drivers/uke-wpss` 描述 WPSS/QCA6750。禁止使用其 HID、CE 中断和固件。`uke_rpmh_agg.c` 的 S3E 1900–2350 mV 超出本板范围。只参考多使用者投票及回滚设计。
 2. 原厂备份 `gcc-cliffs.ko` 和 `pinctrl-cliffs.ko` 复核 13 个相关分支、2 个复位和 7 个 GPIO 地址。复位偏移 `0x6B000`、`0x6C01C` 相对 GCC `0x00100000`。GDSC `0x16B004`、`0x16C000` 由 `0x15214C` 位 0、1 协调。PCIe 与 UART5 共用 GCC 投票字 `0x52008`，需要跨驱动仲裁。115 条 PHY 序列已离线检查范围和哈希，未执行。
-3. THP16 的 `MemoryMapLib.c` 已为 PARF、PHY、DBI/ELBI、iATU 和 CFG 添加 NS_DEVICE 映射。SM 和 CRM 仍需验证所有权。DBI `0x60000000` 长 `0xF1D`，与 ELBI `0x60000F20` 共页。直接发布以 `0x60000000` 为基址的线性 MCFG 会让 `00:00.1` 指向 `0x60001000` 的 iATU。`MuyuPlanConfigRead` 只规划段 0、总线 0/1、devfn 0 的对齐访问，要求权限、资源和配置锁，端点额外检查链路、总线号及 iATU 快照。`0x60100000` 的 1 MiB 窗口只用 4 KiB CFG0，目标 `0x01000000`。非预取 MMIO 限定 `0x60300000–0x63FFFFFF`，未暴露 I/O 窗口。仍缺 Windows 配置访问后端。
+3. THP16.1 撤销了 PARF、PHY、DBI/ELBI、iATU 和 CFG 的早期局部映射。原厂 DAL 将 PCIe AHB 和 AXI 描述成 `0x01C00000+0x8000` 和 `0x60000000+0x2000000` 两个完整窗口。SM 和 CRM 落在 `ClockDxe` 请求的 `0x01D00000+0x15000` 内，仍需验证所有权。DBI `0x60000000` 长 `0xF1D`，与 ELBI `0x60000F20` 共页。直接发布以 `0x60000000` 为基址的线性 MCFG 会让 `00:00.1` 指向 `0x60001000` 的 iATU。`MuyuPlanConfigRead` 只规划段 0、总线 0/1、devfn 0 的对齐访问，要求权限、资源和配置锁，端点额外检查链路、总线号及 iATU 快照。`0x60100000` 的 1 MiB 窗口只用 4 KiB CFG0，目标 `0x01000000`。非预取 MMIO 限定 `0x60300000–0x63FFFFFF`，未暴露 I/O 窗口。仍缺 Windows 配置访问后端。
 4. MADT 有 ITS 0 `0x17140000`。两份原厂 XBL 配置的 `NAMEDNODE_PCIE0` 均为类型 1，6 条厂商映射，未见类型 2 根桥和类型 0 ITS 组。`IortDtDxe` 只修改 UFS 属性。USB 日志 `pe-work/thp12/usb-135752` 有 5 次 EFI IORT Not Found 和 10 次 PE 状态 1168，PCI 实例数为 0。实际系统需证明 RID `0x0000/0x0100` 分别映射到 APPS SMMU `0x15000000` 的 `0x1400/0x1401` 以及对应 ITS DeviceID。DTS 的 IOVA 池、IPA 地址均不可当成物理 MMIO 或新增 RAM 保留区。
 5. `MuyuPlanRoute` 按 CRC8 多项式 `0x07` 计算槽 `0x00/0x15`，端点 PARF `+0x2054` 预期 `0x01000100`。XBL 的厂商编码 `0x11400` 等仍需确认归属。IORT 和 ITS 路由只生成内存测试模板。`cnss_wlan_region` 为 4 MiB 对齐的 32 MiB 可复用池，固定 `wlan_msa_region` 已禁用，未增加内存保留。
 6. CESTA 相关的 `pcie_crm` 范围 `0x01D01000–0x01D06FFF`，GSI 280，涉及客户端 0/5、13 个状态机字、7 个分支和 PARF `+0x2C48` 的 CLKREQ。Windows 端还需确认控制权、供电回读、配置访问、DMA 和 MSI 路由，然后读取真实 VID/DID、REV、SUBSYS、链路与板级数据，评估原包的绑定和 D0、D3 恢复。当前离线结果不能作为上电或装载网卡的依据。

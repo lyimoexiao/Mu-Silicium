@@ -6,6 +6,7 @@
 import datetime
 import logging
 import os
+import re
 import uuid
 
 from hashlib import sha256
@@ -20,6 +21,24 @@ from edk2toolext.invocables.edk2_setup import (RequiredSubmodule, SetupSettingsM
 from edk2toolext.invocables.edk2_update import UpdateSettingsManager
 from edk2toolext.invocables.edk2_parse import ParseSettingsManager
 from edk2toollib.utility_functions import RunCmd
+
+
+def check_hwio_windows(memory_map: str):
+    windows = (
+        ("GCC", 0x00100000, 0x00200000),
+        ("PCIe AHB", 0x01C00000, 0x8000),
+        ("PCIe RSCC", 0x01D00000, 0x15000),
+        ("PCIe AXI", 0x60000000, 0x02000000),
+    )
+    rows = re.findall(r'\{\s*"([^"]+)"\s*,\s*([^,]+),\s*([^,]+),', memory_map)
+    if not rows:
+        raise ValueError("Missing muyu memory descriptors")
+    for name, address, length in rows:
+        start = int(address, 0)
+        end = start + int(length, 0)
+        for window, base, size in windows:
+            if start < base + size and base < end and not (start <= base and end >= base + size):
+                raise ValueError(f"{name} splits the {window} HWIO window at {base:#x}, length {size:#x}")
 
 
 def prepare_pmic_glink(workspace: Path):
@@ -233,6 +252,8 @@ class PlatformBuilder (UefiBuilder, BuildSettingsManager):
         return 0
 
     def PlatformPreBuild (self):
+        memory_map = Path(__file__).parent / "Library/MemoryMapLib/MemoryMapLib.c"
+        check_hwio_windows(memory_map.read_text(encoding="utf-8"))
         prepare_pmic_glink(Path(self.GetWorkspaceRoot()))
         prepare_usb_config(Path(self.GetWorkspaceRoot()))
         prepare_adsp_pil(Path(self.GetWorkspaceRoot()))
