@@ -68,7 +68,18 @@ exit /b 0
 
 :adk
 call :destination
-if exist X:\Muyu\Panel\panel-test.exe X:\Muyu\Panel\panel-test.exe check >>"%DEST%\muyu-panel.log" 2>&1
+if exist X:\Muyu\Panel\panel-test.exe (
+  >>"%DEST%\muyu-panel.log" echo [%DATE% %TIME%] panel check
+  X:\Muyu\Panel\panel-test.exe check >>"%DEST%\muyu-panel.log" 2>&1
+  set "PANEL_CHECK=!errorlevel!"
+  if "!PANEL_CHECK!"=="0" (
+    >>"%DEST%\muyu-panel.log" echo [%DATE% %TIME%] panel run skipped; use muyu-panel run manually
+    set "PANEL_RUN=skipped"
+  ) else (
+    set "PANEL_RUN=!PANEL_CHECK!"
+  )
+  >>"%DEST%\muyu-panel.log" echo [%DATE% %TIME%] panel check=!PANEL_CHECK! run=!PANEL_RUN!
+)
 goto inventory_adk
 
 :i2c

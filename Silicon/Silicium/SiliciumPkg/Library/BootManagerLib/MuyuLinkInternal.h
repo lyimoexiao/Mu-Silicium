@@ -40,8 +40,15 @@ EFI_STATUS MuyuLinkClockReset (MUYU_LINK *Link, MUYU_LINK_CLOCK_ID Index, BOOLEA
 EFI_STATUS MuyuLinkRead (MUYU_LINK *Link, UINT32 Address, UINT32 *Value);
 EFI_STATUS MuyuLinkWrite (MUYU_LINK *Link, UINT32 Address, UINT32 Value, UINT32 Mask);
 EFI_STATUS MuyuLinkUpdate (MUYU_LINK *Link, UINT32 Address, UINT32 Mask, UINT32 Value);
+EFI_STATUS MuyuLinkConfigAccess (MUYU_LINK *Link, UINT32 Address, UINTN Width,
+                                 BOOLEAN Write, UINT32 *Value);
 EFI_STATUS MuyuLinkWait (MUYU_LINK *Link, UINTN Microseconds);
 EFI_STATUS MuyuLinkTrain (MUYU_LINK *Link);
 EFI_STATUS MuyuLinkReadEndpoint (MUYU_LINK *Link);
 EFI_STATUS MuyuLinkCheckConfig (MUYU_LINK *Link);
 EFI_STATUS MuyuLinkRestoreConfig (MUYU_LINK *Link);
+
+EFI_STATUS MuyuLinkConfigRead (MUYU_LINK *Link, UINT8 Bus, UINT8 Device, UINT8 Function,
+                               UINT16 Offset, UINT8 Width, UINT32 *Value);
+EFI_STATUS MuyuLinkConfigWrite (MUYU_LINK *Link, UINT8 Bus, UINT8 Device, UINT8 Function,
+                                UINT16 Offset, UINT8 Width, UINT32 Value);

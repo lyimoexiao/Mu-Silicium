@@ -1,5 +1,5 @@
 param(
-    [string]$OutDir = "$PSScriptRoot\..\pe-work\thp19\panel\build",
+    [string]$OutDir = "$PSScriptRoot\..\pe-work\thp20\panel",
     [string]$Wdk = "$PSScriptRoot\..\.wdk\c",
     [string]$Sdk = "${env:ProgramFiles(x86)}\Windows Kits\10",
     [string]$LlvmBin,
@@ -33,7 +33,9 @@ $edid = [byte[]]([regex]::Match($dsc,'PcdFrameBufferEdid\|\{([^}]+)\}').Groups[1
     ForEach-Object { [Convert]::ToByte($_.Trim(),16) })
 if ($edid.Length -ne 128 -or (($edid | Measure-Object -Sum).Sum % 256) -or $edid[126] -or
     [BitConverter]::ToString($edid,8,4) -ne '36-B9-81-00' -or
-    [BitConverter]::ToString($edid,54,10) -ne '04-AD-80-A0-C0-58-3D-80-30-20') {
+    [BitConverter]::ToString($edid,54,10) -ne '04-AD-80-A0-C0-58-3D-80-30-20' -or
+    $edid[21] -ne 0x18 -or $edid[22] -ne 0x10 -or
+    [BitConverter]::ToString($edid,66,2) -ne 'EF-A3') {
     throw 'Expected the muyu 3200x2136 firmware EDID'
 }
 [IO.File]::WriteAllText("$work\edid.h", "static const UCHAR PanelEdid[128] = {$($edid -join ',')};`n")

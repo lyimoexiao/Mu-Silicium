@@ -1,0 +1,56 @@
+## @file
+#  muyu RC0 / WCN7850 bring-up and guarded configuration backend.
+#
+#  The implementation reuses the reviewed BootManagerLib sources.  It maps
+#  RC0 config space as a linear 2 MiB ECAM (0x60100000-0x602FFFFF), uses the
+#  boot firmware's power/interconnect state when protected PDC or ICB calls
+#  cannot be verified, and records that fallback explicitly in the boot log.
+##
+
+[Defines]
+  INF_VERSION                    = 0x00010005
+  BASE_NAME                      = MuyuPciCoreLib
+  FILE_GUID                      = 6E0F3F75-5E4B-4B7E-9A2B-0C8D5A4F1C21
+  MODULE_TYPE                    = DXE_DRIVER
+  VERSION_STRING                 = 1.0
+  LIBRARY_CLASS                  = MuyuPciCoreLib|DXE_DRIVER
+
+[Sources]
+  MuyuPciCore.c
+  MuyuPciPower.c
+  MuyuRc0Source.c
+  MuyuLinkSource.c
+  MuyuLinkClockSource.c
+  MuyuLinkConfigSource.c
+  MuyuLinkPhySource.c
+  MuyuPowerSource.c
+  MuyuPowerIoSource.c
+  MuyuPowerNpaSource.c
+
+[Packages]
+  MdePkg/MdePkg.dec
+  MdeModulePkg/MdeModulePkg.dec
+  EmbeddedPkg/EmbeddedPkg.dec
+  SiliciumPkg/SiliciumPkg.dec
+
+[LibraryClasses]
+  BaseLib
+  BaseMemoryLib
+  DebugLib
+  IoLib
+  PcdLib
+  PrintLib
+  TimerLib
+  UefiBootServicesTableLib
+  DxeServicesTableLib
+  MemoryAllocationLib
+  MuBootLogLib
+
+[FixedPcd]
+  gSiliciumPkgTokenSpaceGuid.PcdUsbSpmiArbiterBase
+
+[Protocols]
+  gEdkiiIoMmuProtocolGuid
+  gEfiPciEnumerationCompleteProtocolGuid
+  gEfiPciHostBridgeResourceAllocationProtocolGuid
+  gEfiPciRootBridgeIoProtocolGuid

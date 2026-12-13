@@ -1,6 +1,30 @@
 #include "MuyuLinkInternal.h"
 
-STATIC CONST UINT32 mCfg0[] = { 4, BIT31, LINK_CFG, 0, LINK_CFG + 0xFFF, 0x01000000, 0 };
+#define LINK_CFG_BUS_SIZE      0x00100000U
+#define LINK_CFG_DEVICE_SHIFT  15
+#define LINK_CFG_FUNCTION_SHIFT 12
+#define LINK_ATU_CFG_SHIFT     BIT28
+
+STATIC CONST UINT32 mCfg0[] = {
+  4, BIT31 | LINK_ATU_CFG_SHIFT, LINK_CFG, 0,
+  LINK_CFG + (2 * LINK_CFG_BUS_SIZE) - 1, 0, 0
+};
+
+STATIC
+UINT32
+ConfigAddress (
+  UINT8  Bus,
+  UINT8  Device,
+  UINT8  Function,
+  UINT16 Offset
+  )
+{
+  return LINK_CFG +
+         ((UINT32)Bus * LINK_CFG_BUS_SIZE) +
+         ((UINT32)Device << LINK_CFG_DEVICE_SHIFT) +
+         ((UINT32)Function << LINK_CFG_FUNCTION_SHIFT) +
+         (Offset & ~3U);
+}
 
 STATIC
 EFI_STATUS
@@ -92,9 +116,6 @@ PrepareConfig (
   for (UINTN Index = 0; Index < ARRAY_SIZE (mCfg0); Index++) {
     LINK_REQUIRE (MuyuLinkRead (Link, LINK_ATU + 4 * Index, &Link->SavedAtu[Index]));
   }
-  if ((Link->SavedAtu[1] & BIT31) != 0) {
-    return EFI_ACCESS_DENIED;
-  }
   LINK_REQUIRE (CheckLink (Link));
   if (Value == 0) {
     LINK_REQUIRE (MuyuLinkWrite (Link, LINK_DBI + 0x18, Link->SavedBuses | 0x010100, MAX_UINT32));
@@ -151,7 +172,7 @@ ReadEndpoint (
   }
   LINK_REQUIRE (CompareWindow (Link, mCfg0));
   LINK_REQUIRE (CheckLink (Link));
-  LINK_REQUIRE (MuyuLinkRead (Link, LINK_CFG + Offset, Value));
+  LINK_REQUIRE (MuyuLinkRead (Link, ConfigAddress (1, 0, 0, Offset), Value));
   LINK_REQUIRE (CheckLink (Link));
   LINK_REQUIRE (CompareWindow (Link, mCfg0));
   if (Offset == 0) {
@@ -200,5 +221,109 @@ MuyuLinkReadEndpoint (
   Link->EndpointId = Id;
   Link->Subsystem = Subsystem;
   Link->Revision = (UINT8)Class;
+  return EFI_SUCCESS;
+}
+
+STATIC
+EFI_STATUS
+CheckConfigTarget (
+  MUYU_LINK *Link,
+  UINT8     Bus,
+  UINT8     Device,
+  UINT8     Function,
+  UINT16    Offset,
+  UINT8     Width
+  )
+{
+  if ((Bus > 1) || (Device != 0) || (Function != 0)) {
+    return EFI_NOT_FOUND;
+  }
+  if (((Width != 1) && (Width != 2) && (Width != 4)) ||
+      ((Offset & (Width - 1)) != 0) || (Offset > 0xFFF) ||
+      ((UINT32)Offset + Width > 0x1000)) {
+    return EFI_INVALID_PARAMETER;
+  }
+  LINK_REQUIRE (CheckLink (Link));
+  return CompareWindow (Link, mCfg0);
+}
+
+EFI_STATUS
+MuyuLinkConfigRead (
+  MUYU_LINK *Link,
+  UINT8     Bus,
+  UINT8     Device,
+  UINT8     Function,
+  UINT16    Offset,
+  UINT8     Width,
+  UINT32    *Value
+  )
+{
+  UINT32     Raw = MAX_UINT32;
+  UINT32     Shift;
+  UINT32     Mask;
+  UINT32     Address;
+  EFI_STATUS Status;
+
+  if (Value == NULL) {
+    return EFI_INVALID_PARAMETER;
+  }
+  Status = CheckConfigTarget (Link, Bus, Device, Function, Offset, Width);
+  if (Status != EFI_SUCCESS) {
+    *Value = MAX_UINT32;
+    return Status;
+  }
+  Shift = ((UINT32)Offset & 3) * 8;
+  Mask = (Width == 4) ? MAX_UINT32 : ((1U << (Width * 8)) - 1);
+  Address = ConfigAddress (Bus, Device, Function, Offset);
+  Status = MuyuLinkConfigAccess (Link, Address, 4, FALSE, &Raw);
+  if (Status != EFI_SUCCESS) {
+    *Value = MAX_UINT32;
+    return Status;
+  }
+  LINK_REQUIRE (CheckLink (Link));
+  LINK_REQUIRE (CompareWindow (Link, mCfg0));
+  *Value = (Raw >> Shift) & Mask;
+  return EFI_SUCCESS;
+}
+
+EFI_STATUS
+MuyuLinkConfigWrite (
+  MUYU_LINK *Link,
+  UINT8     Bus,
+  UINT8     Device,
+  UINT8     Function,
+  UINT16    Offset,
+  UINT8     Width,
+  UINT32    Value
+  )
+{
+  UINT32     Raw;
+  UINT32     Shift;
+  UINT32     Mask;
+  UINT32     Address;
+  EFI_STATUS Status;
+
+  Status = CheckConfigTarget (Link, Bus, Device, Function, Offset, Width);
+  if (Status != EFI_SUCCESS) {
+    return Status;
+  }
+  Shift = ((UINT32)Offset & 3) * 8;
+  Mask = (Width == 4) ? MAX_UINT32 : ((1U << (Width * 8)) - 1);
+  Address = ConfigAddress (Bus, Device, Function, Offset);
+  if (Width == 4) {
+    Raw = Value & Mask;
+  } else {
+    Status = MuyuLinkConfigAccess (Link, Address, 4, FALSE, &Raw);
+    if (Status != EFI_SUCCESS) {
+      return Status;
+    }
+    Raw = (Raw & ~(Mask << Shift)) | ((Value & Mask) << Shift);
+  }
+  Status = MuyuLinkConfigAccess (Link, Address, 4, TRUE, &Raw);
+  if (Status != EFI_SUCCESS) {
+    return Status;
+  }
+  LINK_REQUIRE (CheckLink (Link));
+  LINK_REQUIRE (CompareWindow (Link, mCfg0));
   return EFI_SUCCESS;
 }

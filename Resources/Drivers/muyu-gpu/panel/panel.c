@@ -3,6 +3,22 @@
 #include "edid.h"
 #include <aux_klib.h>
 
+enum {
+    DtsHalfWidth = 0x640,
+    DtsHeight = 0x858,
+    DtsHFront = 0x71,
+    DtsHBack = 0x10,
+    DtsHPulse = 0x10,
+    DtsVFront = 0x1A,
+    DtsVBack = 0x92,
+    DtsVPulse = 0x02,
+    DtsHTotal = DtsHalfWidth + DtsHFront + DtsHBack + DtsHPulse,
+    DtsVTotal = DtsHeight + DtsVFront + DtsVBack + DtsVPulse
+};
+
+_Static_assert(DtsVTotal == 2310, "unexpected dual-DSI vertical timing");
+_Static_assert(DtsHTotal == 1745, "unexpected dual-DSI source timing");
+
 void Report(PANEL *panel, PCWSTR name, ULONG value)
 {
     if (panel->key && KeGetCurrentIrql() == PASSIVE_LEVEL && !KeAreAllApcsDisabled()) {
@@ -33,6 +49,7 @@ static NTSTATUS Arm(PANEL *panel)
     status = AuxKlibGetSystemFirmwareTable(ACPI_PROVIDER, MYDP_TABLE, table, MYDP_LIMIT, &size);
     if (NT_SUCCESS(status) && VerifiedTicks(table, size) != expected)
         status = STATUS_DEVICE_CONFIGURATION_ERROR;
+    if (NT_SUCCESS(status)) RtlCopyMemory(panel->evidence, table, MYDP_LIMIT);
     ExFreePoolWithTag(table, 'pDyM');
     return status;
 }
@@ -62,6 +79,20 @@ static BOOLEAN PostValid(const DXGK_DISPLAY_INFORMATION *post)
     return post->Width == WidthPx && post->Height == HeightPx && post->Pitch == PitchBytes &&
         post->PhysicAddress.QuadPart == FRAME_BASE &&
         (post->ColorFormat == D3DDDIFMT_X8R8G8B8 || post->ColorFormat == D3DDDIFMT_A8R8G8B8);
+}
+
+static NTSTATUS FirmwarePost(PANEL *panel)
+{
+    if (!VerifiedTicks(panel->evidence, MYDP_LIMIT)) return STATUS_DEVICE_CONFIGURATION_ERROR;
+    panel->post.TargetId = 0;
+    panel->post.Width = WordAt(panel->evidence + 40);
+    panel->post.Height = WordAt(panel->evidence + 44);
+    panel->post.Pitch = WordAt(panel->evidence + 48);
+    panel->post.ColorFormat = WordAt(panel->evidence + 52) == 1 ?
+        D3DDDIFMT_X8R8G8B8 : D3DDDIFMT_UNKNOWN;
+    panel->post.PhysicAddress.QuadPart = QuadAt(panel->evidence + 60);
+    panel->postFromFirmware = PostValid(&panel->post);
+    return panel->postFromFirmware ? STATUS_SUCCESS : STATUS_DEVICE_CONFIGURATION_ERROR;
 }
 
 static NTSTATUS Add(const PDEVICE_OBJECT pdo, PVOID *context)
@@ -104,7 +135,19 @@ static NTSTATUS Start(const PVOID context, PDXGK_START_INFO startInfo, PDXGKRNL_
     RtlZeroMemory(&panel->post, sizeof(panel->post));
     status = dx->DxgkCbAcquirePostDisplayOwnership(dx->DeviceHandle, &panel->post);
     Report(panel, L"AcquirePost", status);
-    if (!NT_SUCCESS(status)) goto failed;
+    panel->postFromFirmware = FALSE;
+    if (!NT_SUCCESS(status) || !PostValid(&panel->post)) {
+        NTSTATUS acquire = status;
+        status = FirmwarePost(panel);
+        Report(panel, L"FirmwarePost", status);
+        Report(panel, L"PostSource", NT_SUCCESS(status) ? 1 : 0);
+        if (!NT_SUCCESS(status)) {
+            status = NT_SUCCESS(acquire) ? STATUS_DEVICE_CONFIGURATION_ERROR : acquire;
+            goto failed;
+        }
+    } else {
+        Report(panel, L"PostSource", 0);
+    }
     Report(panel, L"Width", panel->post.Width);
     Report(panel, L"Height", panel->post.Height);
     Report(panel, L"Pitch", panel->post.Pitch);
@@ -122,8 +165,10 @@ static NTSTATUS Start(const PVOID context, PDXGK_START_INFO startInfo, PDXGKRNL_
     }
     ExInitializeRundownProtection(&panel->access);
     panel->first = panel->system = panel->committed = 0;
+    panel->presents = 0;
     panel->powered = panel->visible = 1;
     *sources = *children = 1;
+    Report(panel, L"PostOwned", 1);
     Report(panel, L"Start", STATUS_SUCCESS);
     return STATUS_SUCCESS;
 failed:
@@ -137,11 +182,13 @@ static NTSTATUS Stop(const PVOID context)
 {
     PANEL *panel = context;
     InterlockedExchange(&panel->committed, 0);
+    InterlockedExchange(&panel->system, 0);
     if (panel->frame) {
         ExWaitForRundownProtectionRelease(&panel->access);
         MmUnmapIoSpace(panel->frame, FrameBytes);
         panel->frame = NULL;
     }
+    Report(panel, L"PostOwned", 0);
     Report(panel, L"Stopped", 1);
     if (panel->key) ZwClose(panel->key);
     panel->key = NULL;
@@ -235,18 +282,19 @@ static BOOLEAN InBounds(RECT rect)
         rect.right <= WidthPx && rect.bottom <= HeightPx;
 }
 
-static void CopyRows(PUCHAR frame, const UCHAR *source, ULONG pitch, ULONG width, ULONG height)
+static void CopyRows(PUCHAR frame, const UCHAR *source, ULONG sourcePitch, ULONG width, ULONG height)
 {
     for (ULONG row = 0; row < height; ++row)
-        RtlCopyMemory(frame + row * PitchBytes, source + row * pitch, width * 4);
+        RtlCopyMemory(frame + row * PitchBytes, source + row * sourcePitch, width * 4);
 }
 
 static NTSTATUS Blit(PUCHAR frame, const DXGKARG_PRESENT_DISPLAYONLY *args, BOOLEAN first)
 {
     if (!frame || !args->pSource || args->VidPnSourceId || args->BytesPerPixel != 4 ||
-        args->Pitch != PitchBytes || args->Flags.Value || args->NumDirtyRects > 65536 ||
+        args->Pitch < (LONG)(WidthPx * 4) || args->Flags.Value || args->NumDirtyRects > 65536 ||
         args->NumMoves > 65536 || (args->NumMoves && !args->pMoves) ||
         (args->NumDirtyRects && !args->pDirtyRect)) return STATUS_INVALID_PARAMETER;
+    const ULONG sourcePitch = (ULONG)args->Pitch;
     ULONG count = args->NumMoves + args->NumDirtyRects;
     for (ULONG index = 0; index < count; ++index) {
         RECT rect = index < args->NumMoves ? args->pMoves[index].DestRect :
@@ -254,14 +302,15 @@ static NTSTATUS Blit(PUCHAR frame, const DXGKARG_PRESENT_DISPLAYONLY *args, BOOL
         if (!InBounds(rect)) return STATUS_INVALID_PARAMETER;
     }
     if (first || !count) {
-        CopyRows(frame, args->pSource, PitchBytes, WidthPx, HeightPx);
+        CopyRows(frame, args->pSource, sourcePitch, WidthPx, HeightPx);
     } else {
         for (ULONG index = 0; index < count; ++index) {
             RECT rect = index < args->NumMoves ? args->pMoves[index].DestRect :
                 args->pDirtyRect[index - args->NumMoves];
             if (!InBounds(rect)) return STATUS_INVALID_PARAMETER;
-            ULONG offset = rect.top * PitchBytes + rect.left * 4;
-            CopyRows(frame + offset, (const UCHAR *)args->pSource + offset, PitchBytes,
+            ULONG destOffset = rect.top * PitchBytes + rect.left * 4;
+            ULONG sourceOffset = rect.top * sourcePitch + rect.left * 4;
+            CopyRows(frame + destOffset, (const UCHAR *)args->pSource + sourceOffset, sourcePitch,
                      rect.right - rect.left, rect.bottom - rect.top);
         }
     }
@@ -282,7 +331,11 @@ static NTSTATUS APIENTRY Present(HANDLE adapter, const DXGKARG_PRESENT_DISPLAYON
             status = GetExceptionCode();
         }
         if (!NT_SUCCESS(status)) Report(panel, L"PresentError", status);
-        else if (!InterlockedExchange(&panel->first, 1)) Report(panel, L"Presented", 1);
+        else {
+            LONG frames = InterlockedIncrement(&panel->presents);
+            if (!InterlockedExchange(&panel->first, 1)) Report(panel, L"Presented", 1);
+            if (frames == 1 || !(frames % 60)) Report(panel, L"PresentCount", (ULONG)frames);
+        }
     }
     ExReleaseRundownProtection(&panel->access);
     return status;
@@ -307,8 +360,10 @@ static VOID SystemWrite(PVOID context, PVOID source, UINT width, UINT height, UI
     if (!panel->system || !panel->frame || !source || !width || !height ||
         left >= WidthPx || top >= HeightPx || width > WidthPx - left || height > HeightPx - top ||
         stride < width * 4 || stride > PitchBytes) return;
+    if (!ExAcquireRundownProtection(&panel->access)) return;
     CopyRows(panel->frame + top * PitchBytes + left * 4, source, stride, width, height);
     KeMemoryBarrier();
+    ExReleaseRundownProtection(&panel->access);
 }
 
 static NTSTATUS Request(const PVOID context, ULONG source, PVIDEO_REQUEST_PACKET packet)

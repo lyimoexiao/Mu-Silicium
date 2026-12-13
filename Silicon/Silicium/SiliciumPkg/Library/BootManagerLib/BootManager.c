@@ -532,7 +532,7 @@ LogUsbDevices (
       MuyuQupInspect ();
       Power = MuyuPdcInspect ();
       Link = MuyuLinkInspect ();
-      UnicodeSPrint (Message, sizeof (Message), L"WCN7850 THP19 Power=%r RC0=%r LinkTraining=Off", Power, Link);
+      UnicodeSPrint (Message, sizeof (Message), L"WCN7850 THP19 Power=%r RC0=%r", Power, Link);
       MuBootLogWrite (Message);
     }
   }

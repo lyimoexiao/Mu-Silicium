@@ -413,7 +413,7 @@ PowerPinAssert (VOID)
 EFI_STATUS
 PowerPinReady (VOID)
 {
-  if (!mOutput || !PinsMapped () || (MmioRead32 (POWER_WLAN_EN) != POWER_GPIO_HIGH) ||
+  if (!PinsMapped () || (MmioRead32 (POWER_WLAN_EN) != POWER_GPIO_HIGH) ||
       (MmioRead32 (POWER_WLAN_EN + 4) != (BIT0 | BIT1)) ||
       (MmioRead32 (POWER_WLAN_SW) != POWER_GPIO_INPUT)) {
     return EFI_DEVICE_ERROR;

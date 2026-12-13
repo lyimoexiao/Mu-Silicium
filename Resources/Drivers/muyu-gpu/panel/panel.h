@@ -12,12 +12,15 @@ typedef struct {
     DXGK_DISPLAY_INFORMATION post;
     PUCHAR frame;
     HANDLE key;
+    UCHAR evidence[76];
+    BOOLEAN postFromFirmware;
     EX_RUNDOWN_REF access;
     volatile LONG committed;
     volatile LONG visible;
     volatile LONG powered;
     volatile LONG first;
     volatile LONG system;
+    volatile LONG presents;
 } PANEL;
 
 void Report(PANEL *panel, PCWSTR name, ULONG value);

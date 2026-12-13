@@ -91,6 +91,9 @@
   #
   ConfigurationMapLib|muyuPkg/Library/ConfigurationMapLib/ConfigurationMapLib.inf
 
+[LibraryClasses.common.DXE_DRIVER]
+  MuyuPciCoreLib|muyuPkg/Library/MuyuPciCoreLib/MuyuPciCoreLib.inf
+
 [LibraryClasses.common.DXE_RUNTIME_DRIVER]
   DebugLib|MdePkg/Library/BaseDebugLibNull/BaseDebugLibNull.inf
   SerialPortLib|MdePkg/Library/BaseSerialPortLibNull/BaseSerialPortLibNull.inf
@@ -101,3 +104,16 @@
   # ACPI Tables
   #
   muyu/AcpiTables.inf
+
+  #
+  # PCIe RC0: the platform library performs the documented RC0 bring-up before
+  # the generic host bridge publishes PciRootBridgeIo.  The platform PciLib is a
+  # guarded backend over the linear 2 MiB CFG0 ECAM at 0x60100000.
+  #
+  MdeModulePkg/Bus/Pci/PciHostBridgeDxe/PciHostBridgeDxe.inf {
+    <LibraryClasses>
+      PciHostBridgeLib|muyuPkg/Library/MuyuPciHostBridgeLib/MuyuPciHostBridgeLib.inf
+      PciSegmentLib|MdePkg/Library/BasePciSegmentLibPci/BasePciSegmentLibPci.inf
+      PciLib|muyuPkg/Library/MuyuPciLib/MuyuPciLib.inf
+  }
+  MdeModulePkg/Bus/Pci/PciBusDxe/PciBusDxe.inf

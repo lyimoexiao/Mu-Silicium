@@ -104,7 +104,8 @@ function Get-MuyuWinpeFiles([string]$Packages, [string[]]$Manual, [string]$Thumb
         if ($tools['Panel']) {
             $panel = Get-MuyuPackageFolder "$Packages\Muyu\Panel" -Required 'panel-test.exe' -Directories 'Driver'
             $members = @('MuyuPanel.inf','MuyuPanel.sys')
-            $driver = Get-MuyuPackageFolder "$Packages\Muyu\Panel\Driver" -Required ($members + 'muyupanel.cat')
+            $driver = Get-MuyuPackageFolder "$Packages\Muyu\Panel\Driver" -Required ($members + 'MuyuPanel.cat')
+            if ($driver['MuyuPanel.cat'].Name -cne 'MuyuPanel.cat') { throw 'Unexpected panel catalog case' }
             $catalogs[$driver['MuyuPanel.cat'].FullName] = $driver[$members]
             $files['Muyu\Panel\panel-test.exe'] = $panel['panel-test.exe']
             foreach ($file in $driver.Values) { $files["Muyu\Panel\Driver\$($file.Name)"] = $file }

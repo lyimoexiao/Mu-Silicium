@@ -6,7 +6,7 @@
 static UCHAR evidence[MYDP_LIMIT];
 static ULONGLONG armed;
 static ULONG maps, unmaps, acquired, released, paths = 1;
-static BOOLEAN available, pinned = TRUE, failedMap;
+static BOOLEAN available, pinned = TRUE, failedMap, acquireFails;
 static UCHAR frame[FrameBytes + 32], pixels[FrameBytes];
 static DXGK_DISPLAY_INFORMATION post;
 static DXGK_VIDPN_INTERFACE vid;
@@ -78,6 +78,10 @@ static NTSTATUS APIENTRY GetDevice(HANDLE handle, PDXGK_DEVICE_INFO info)
 static NTSTATUS APIENTRY Acquire(HANDLE handle, PDXGK_DISPLAY_INFORMATION display)
 {
     ++acquired;
+    if (acquireFails) {
+        RtlZeroMemory(display, sizeof(*display));
+        return STATUS_DEVICE_NOT_READY;
+    }
     *display = post;
     return STATUS_SUCCESS;
 }
@@ -259,7 +263,10 @@ int main(void)
     CHECK(!ResourcesValid(&resources.list));
     desc[1].Type = CmResourceTypeMemory;
     armed = ticks;
-    CHECK(!NT_SUCCESS(Start(&panel, NULL, &dx, &sources, &children)) && acquired == 1 && !maps);
+    CHECK(NT_SUCCESS(Start(&panel, NULL, &dx, &sources, &children)) && acquired == 1 &&
+          maps == 1 && panel.postFromFirmware);
+    DXGK_DISPLAY_INFORMATION firmware = {0};
+    CHECK(!ReleasePost(&panel, 0, &firmware) && firmware.PhysicAddress.QuadPart == FRAME_BASE);
     post.Width = WidthPx;
     post.Height = HeightPx;
     post.Pitch = PitchBytes;
@@ -283,7 +290,7 @@ int main(void)
     failedMap = FALSE;
     armed = ticks;
     CHECK(NT_SUCCESS(Start(&panel, NULL, &dx, &sources, &children)) && sources == 1 && children == 1);
-    CHECK(!panel.committed && !armed && maps == 2 && !unmaps);
+    CHECK(!panel.committed && !armed && maps == 3 && unmaps == 1);
     DXGK_CHILD_DESCRIPTOR child[2];
     CHECK(Children(&panel, child, sizeof(child[0])) == STATUS_BUFFER_TOO_SMALL);
     CHECK(!Children(&panel, child, sizeof(child)) && child[0].ChildDeviceType == TypeVideoOutput);
@@ -349,6 +356,14 @@ int main(void)
     CHECK(!Present(&panel, &present));
     CHECK(frame[16 + 6395] == before && frame[16 + 6404] == after &&
           frame[16 + 6396] == 0xa5 && frame[16 + 6403] == 0xa5);
+    ULONG frames = panel.presents;
+    rect.left = 0;
+    rect.right = 2;
+    rect.bottom = 2;
+    present.Pitch = PitchBytes + 4;
+    present.pSource = pixels;
+    CHECK(!Present(&panel, &present) && panel.presents == frames + 1);
+    present.Pitch = PitchBytes;
     rect.right = 3201;
     CHECK(!NT_SUCCESS(Present(&panel, &present)));
     rect.right = 3200;
@@ -366,9 +381,17 @@ int main(void)
     CHECK(!NT_SUCCESS(Present(&panel, &present)));
     for (unsigned index = 0; index < 16; ++index) CHECK(!frame[index] && !frame[FrameBytes + 16 + index]);
     DXGK_DISPLAY_INFORMATION returned = {0};
-    CHECK(!ReleasePost(&panel, 0, &returned) && PostValid(&returned) && !panel.frame && unmaps == 1);
-    CHECK(!NT_SUCCESS(Present(&panel, &present)) && !Stop(&panel) && unmaps == 1);
-    CHECK(!NT_SUCCESS(Start(&panel, NULL, &dx, &sources, &children)) && maps == 2);
+    CHECK(!ReleasePost(&panel, 0, &returned) && PostValid(&returned) && !panel.frame && unmaps == 2);
+    CHECK(!NT_SUCCESS(Present(&panel, &present)) && !Stop(&panel) && unmaps == 2);
+    CHECK(!NT_SUCCESS(Start(&panel, NULL, &dx, &sources, &children)) && maps == 3);
+    PANEL fallback = {0};
+    DXGK_DISPLAY_INFORMATION recovered = {0};
+    armed = ticks;
+    acquireFails = TRUE;
+    CHECK(!Start(&fallback, NULL, &dx, &sources, &children) && fallback.postFromFirmware &&
+          fallback.post.PhysicAddress.QuadPart == FRAME_BASE && fallback.post.Pitch == PitchBytes);
+    CHECK(!ReleasePost(&fallback, 0, &recovered) && recovered.PhysicAddress.QuadPart == FRAME_BASE);
+    acquireFails = FALSE;
     printf("PASS %u KMDOD checks, synthetic firmware and WDK callbacks only\n", checks);
     return 0;
 }

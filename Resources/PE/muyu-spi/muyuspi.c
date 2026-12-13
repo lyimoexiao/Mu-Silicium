@@ -51,22 +51,52 @@
 #endif
 #define SPI_HZ 19200000U
 #define FIFO_LIMIT 128U
-#define TX_WORD_COUNT 0x0FFFFFFFU
+#define TX_WORD_COUNT 0x01FFFFFFU
 #define RX_WORD_COUNT 0x01FFFFFFU
 #define CMD_FAILURES 0x0000003EU
 #define FIFO_FAILURES 0x33000000U
-#define GENI_IF_DISABLE_RO 0x64U
-#define FIFO_DISABLED 1U
-#define DMA_IF_EN_RO 0xE20U
-#define DMA_DEBUG 0xE40U
-#define DMA_ACTIVE 3U
+#define DMA_IF_PRESENT 1U
 #define DMA_EVENTS (UKE_SE_DMA_DONE | UKE_SE_DMA_EOT | UKE_SE_DMA_AHB_ERR)
+#define HW_TIMEOUT_TICKS 1500000ULL
+#define SMMU_BASE 0x15000000ULL
+#define SMMU_PAGE_MAP 0x10000U
+#define SMMU_IDR0 0x20U
+#define SMMU_IDR1 0x24U
+#define SMMU_SMR_BASE 0x800U
+#define SMMU_S2CR_BASE 0xC00U
+#define SMMU_CBAR_BASE 0x0U
+#define SMMU_CBA2R_BASE 0x800U
+#define SMMU_CB_SCTLR 0x0U
+#define SMMU_CB_FSR 0x58U
+#define SMMU_CB_TLBIALL 0x618U
+#define SMMU_CB_TLBSYNC 0x7F0U
+#define SMMU_CB_TLBSTATUS 0x7F4U
+#define SMMU_SMR_VALID 0x80000000U
+#define SMMU_S2CR_TYPE_TRANS 0U
+#define SMMU_S2CR_TYPE_FAULT 0x00020000U
+#define SMMU_S2CR_TYPE_MASK 0x00030000U
+#define SMMU_S2CR_CBNDX_MASK 0xFFU
+#define SMMU_SID_MASK 0x7FFFU
+#define SMMU_CBAR_STAGE1_BYPASS 0x00010000U
+#define SMMU_CBA2R_VA64 1U
+#define SMMU_MAX_INDEX 128U
+#define QUP0_SPI4_SID 0xA3U
+#define DMA_BLOCK_NOT_ALLOWED 1U
+#define DMA_BLOCK_NO_INTERFACE 2U
+#define DMA_BLOCK_ALLOC 4U
+#define DMA_BLOCK_SMMU 8U
+#define DMA_BLOCK_LOOPBACK 16U
+#define DMA_BLOCK_RUNTIME 32U
+#define DMA_BLOCK_FIFO 64U
 
 typedef struct {
-    WDFDMAENABLER adapter;
-    WDFCOMMONBUFFER common;
+    PVOID allocation;
     volatile UCHAR *bytes;
-    ULONG address;
+    PHYSICAL_ADDRESS physical;
+    ULONG length;
+    ULONG smr;
+    ULONG cb;
+    BOOLEAN smmu_owned;
 } DMA_BUFFER;
 
 typedef struct {
@@ -112,6 +142,10 @@ typedef struct {
     ULONG bad_headers;
     ULONG idle_frames;
     ULONG idle_us;
+    ULONG hardware_frames;
+    ULONG hardware_fallbacks;
+    ULONG hardware_status;
+    ULONG smmu_status;
 } GPIO_STATS;
 
 typedef struct {
@@ -270,7 +304,9 @@ static VOID PublishStats(WDFWORKITEM work)
             {L"FastMinUs", stats->min_us}, {L"FastMeanUs", stats->mean_us},
             {L"FastMaxUs", stats->max_us}, {L"FastBlockMaxUs", stats->block_us},
             {L"FastBadHeaders", stats->bad_headers}, {L"FastSamples", stats->samples},
-            {L"EarlyIdle", stats->idle_frames}, {L"IdleUs", stats->idle_us}
+            {L"EarlyIdle", stats->idle_frames}, {L"IdleUs", stats->idle_us},
+            {L"HwFrames", stats->hardware_frames}, {L"HwFallbacks", stats->hardware_fallbacks},
+            {L"HwStatus", stats->hardware_status}, {L"SmmuStatus", stats->smmu_status}
         };
         for (ULONG index = 0; index < RTL_NUMBER_OF(fields); ++index) {
             UNICODE_STRING name;
@@ -435,32 +471,258 @@ static ULONG setting_value(PCWSTR field, ULONG fallback)
     return value;
 }
 
-static NTSTATUS prepare_dma(WDFDEVICE device, DMA_BUFFER *dma)
+static NTSTATUS release_smmu(DMA_BUFFER *dma)
 {
-    NTSTATUS status;
-    if (!dma->adapter) {
-        WDF_DMA_ENABLER_CONFIG config;
-        WDF_DMA_ENABLER_CONFIG_INIT(&config, WdfDmaProfileScatterGather, MAX_TRANSFER * 2);
-        status = WdfDmaEnablerCreate(device, &config, WDF_NO_OBJECT_ATTRIBUTES, &dma->adapter);
-        if (!NT_SUCCESS(status))
-            return status;
+    if (!dma->smmu_owned)
+        return STATUS_SUCCESS;
+    PULONG gr = map_regs(SMMU_BASE, SMMU_PAGE_MAP, PAGE_READWRITE);
+    if (!gr)
+        return STATUS_INSUFFICIENT_RESOURCES;
+    ULONG idr1 = read_reg(gr, SMMU_IDR1);
+    ULONG page_size = (idr1 & 0x80000000U) ? 0x10000U : 0x1000U;
+    ULONG cb_base = page_size << (((idr1 >> 28) & 7U) + 1U);
+    PULONG gr1 = map_regs(SMMU_BASE + page_size, page_size, PAGE_READWRITE);
+    PULONG cb = map_regs(SMMU_BASE + cb_base + (ULONGLONG)dma->cb * page_size,
+        page_size, PAGE_READWRITE);
+    NTSTATUS status = STATUS_SUCCESS;
+    if (!gr1 || !cb) {
+        status = STATUS_INSUFFICIENT_RESOURCES;
+        goto done;
     }
-    if (!dma->common) {
-        status = WdfCommonBufferCreate(dma->adapter, MAX_TRANSFER * 2,
-            WDF_NO_OBJECT_ATTRIBUTES, &dma->common);
-        if (!NT_SUCCESS(status))
-            return status;
+    record(L"SmmuTeardown", (dma->smr << 16) | dma->cb);
+    write_reg(cb, SMMU_CB_SCTLR, 0);
+    KeMemoryBarrier();
+    write_reg(cb, SMMU_CB_TLBIALL, 0);
+    KeMemoryBarrier();
+    write_reg(cb, SMMU_CB_TLBSYNC, 0);
+    KeMemoryBarrier();
+    for (ULONG poll = 0; poll < 1000; ++poll) {
+        if (!(read_reg(cb, SMMU_CB_TLBSTATUS) & 1U))
+            break;
+        KeStallExecutionProcessor(1);
     }
-    PHYSICAL_ADDRESS address = WdfCommonBufferGetAlignedLogicalAddress(dma->common);
-    if (address.HighPart || address.LowPart > MAXULONG - (MAX_TRANSFER * 2 - 1) ||
-        (address.LowPart & 3))
+    write_reg(gr, SMMU_S2CR_BASE + dma->smr * sizeof(ULONG), SMMU_S2CR_TYPE_FAULT);
+    KeMemoryBarrier();
+    write_reg(gr, SMMU_SMR_BASE + dma->smr * sizeof(ULONG), 0);
+    KeMemoryBarrier();
+    write_reg(gr1, SMMU_CBA2R_BASE + dma->cb * sizeof(ULONG), 0);
+    KeMemoryBarrier();
+done:
+    if (cb)
+        MmUnmapIoSpace(cb, page_size);
+    if (gr1)
+        MmUnmapIoSpace(gr1, page_size);
+    MmUnmapIoSpace(gr, SMMU_PAGE_MAP);
+    dma->smmu_owned = FALSE;
+    return status;
+}
+
+static void free_dma(DMA_BUFFER *dma)
+{
+    if (dma->allocation) {
+        MmFreeContiguousMemorySpecifyCache(dma->allocation, dma->length, MmNonCached);
+        dma->allocation = NULL;
+    }
+    dma->bytes = NULL;
+    dma->physical.QuadPart = 0;
+    dma->length = 0;
+    dma->smmu_owned = FALSE;
+}
+
+static void release_dma(DMA_BUFFER *dma)
+{
+    NTSTATUS status = release_smmu(dma);
+    record(L"SmmuRelease", status);
+    free_dma(dma);
+}
+
+static NTSTATUS configure_smmu(DMA_BUFFER *dma)
+{
+    PULONG gr = map_regs(SMMU_BASE, SMMU_PAGE_MAP, PAGE_READWRITE);
+    if (!gr) {
+        record(L"SmmuStatus", STATUS_INSUFFICIENT_RESOURCES);
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+    ULONG idr0 = read_reg(gr, SMMU_IDR0);
+    ULONG idr1 = read_reg(gr, SMMU_IDR1);
+    ULONG page_size = (idr1 & 0x80000000U) ? 0x10000U : 0x1000U;
+    ULONG cb_base = page_size << (((idr1 >> 28) & 7U) + 1U);
+    ULONG smrs = idr0 & 0xFFU;
+    ULONG cbs = idr1 & 0xFFU;
+    PULONG gr1 = NULL;
+    PULONG cb = NULL;
+    NTSTATUS status = STATUS_DEVICE_CONFIGURATION_ERROR;
+    ULONG smr_index = MAXULONG;
+    ULONG cb_index = MAXULONG;
+    ULONG existing_smr = MAXULONG;
+    BOOLEAN own = TRUE;
+    record(L"SmmuIdr", idr0 ^ (idr1 * 3U));
+    if (!smrs || smrs > SMMU_MAX_INDEX)
+        smrs = SMMU_MAX_INDEX;
+    if (!cbs || cbs > SMMU_MAX_INDEX || cb_base > 0x100000U - page_size)
+        goto done;
+    gr1 = map_regs(SMMU_BASE + page_size, page_size, PAGE_READWRITE);
+    if (!gr1) {
+        status = STATUS_INSUFFICIENT_RESOURCES;
+        goto done;
+    }
+    ULONG wanted_smr = SMMU_SMR_VALID |
+        ((QUP0_SPI4_SID & SMMU_SID_MASK) << 0) | (0 << 16);
+    for (ULONG index = 0; index < smrs; ++index) {
+        ULONG smr = read_reg(gr, SMMU_SMR_BASE + index * sizeof(ULONG));
+        if (smr != wanted_smr)
+            continue;
+        ULONG s2cr = read_reg(gr, SMMU_S2CR_BASE + index * sizeof(ULONG));
+        ULONG target = s2cr & SMMU_S2CR_CBNDX_MASK;
+        if ((s2cr & SMMU_S2CR_TYPE_MASK) == SMMU_S2CR_TYPE_TRANS && target < cbs) {
+            dma->smr = index;
+            dma->cb = target;
+            dma->smmu_owned = FALSE;
+            record(L"SmmuReused", (index << 16) | target);
+            record(L"SmmuStatus", STATUS_SUCCESS);
+            status = STATUS_SUCCESS;
+            goto done;
+        }
+        existing_smr = index;
+        break;
+    }
+    BOOLEAN used[SMMU_MAX_INDEX] = {0};
+    used[0] = TRUE;
+    for (ULONG index = 0; index < smrs; ++index) {
+        ULONG smr = read_reg(gr, SMMU_SMR_BASE + index * sizeof(ULONG));
+        if (!(smr & SMMU_SMR_VALID))
+            continue;
+        ULONG s2cr = read_reg(gr, SMMU_S2CR_BASE + index * sizeof(ULONG));
+        if ((s2cr & SMMU_S2CR_TYPE_MASK) != SMMU_S2CR_TYPE_TRANS)
+            continue;
+        ULONG target = s2cr & SMMU_S2CR_CBNDX_MASK;
+        if (target < cbs)
+            used[target] = TRUE;
+    }
+    for (ULONG index = 1; index < cbs; ++index) {
+        if (!used[index] && !read_reg(gr1, SMMU_CBAR_BASE + index * sizeof(ULONG))) {
+            cb_index = index;
+            break;
+        }
+    }
+    if (cb_index == MAXULONG) {
+        for (ULONG index = 1; index < cbs; ++index) {
+            if (!used[index]) {
+                cb_index = index;
+                break;
+            }
+        }
+    }
+    if (existing_smr != MAXULONG) {
+        smr_index = existing_smr;
+    } else {
+        for (ULONG index = 0; index < smrs; ++index) {
+            if (!(read_reg(gr, SMMU_SMR_BASE + index * sizeof(ULONG)) & SMMU_SMR_VALID)) {
+                smr_index = index;
+                break;
+            }
+        }
+    }
+    if (cb_index == MAXULONG || smr_index == MAXULONG) {
+        status = STATUS_INSUFFICIENT_RESOURCES;
+        goto done;
+    }
+    cb = map_regs(SMMU_BASE + cb_base + (ULONGLONG)cb_index * page_size,
+        page_size, PAGE_READWRITE);
+    if (!cb) {
+        status = STATUS_INSUFFICIENT_RESOURCES;
+        goto done;
+    }
+    write_reg(gr1, SMMU_CBA2R_BASE + cb_index * sizeof(ULONG), SMMU_CBA2R_VA64);
+    write_reg(gr1, SMMU_CBAR_BASE + cb_index * sizeof(ULONG), SMMU_CBAR_STAGE1_BYPASS);
+    KeMemoryBarrier();
+    write_reg(cb, SMMU_CB_SCTLR, 0);
+    write_reg(cb, SMMU_CB_FSR, MAXULONG);
+    KeMemoryBarrier();
+    write_reg(gr, SMMU_S2CR_BASE + smr_index * sizeof(ULONG),
+        SMMU_S2CR_TYPE_TRANS | (cb_index & SMMU_S2CR_CBNDX_MASK));
+    KeMemoryBarrier();
+    write_reg(gr, SMMU_SMR_BASE + smr_index * sizeof(ULONG), wanted_smr);
+    KeMemoryBarrier();
+    BOOLEAN valid =
+        read_reg(gr1, SMMU_CBA2R_BASE + cb_index * sizeof(ULONG)) == SMMU_CBA2R_VA64 &&
+        read_reg(gr1, SMMU_CBAR_BASE + cb_index * sizeof(ULONG)) == SMMU_CBAR_STAGE1_BYPASS &&
+        read_reg(cb, SMMU_CB_SCTLR) == 0 &&
+        read_reg(gr, SMMU_S2CR_BASE + smr_index * sizeof(ULONG)) ==
+            (SMMU_S2CR_TYPE_TRANS | cb_index) &&
+        read_reg(gr, SMMU_SMR_BASE + smr_index * sizeof(ULONG)) == wanted_smr;
+    if (!valid) {
+        status = STATUS_ACCESS_DENIED;
+        goto done;
+    }
+    dma->smr = smr_index;
+    dma->cb = cb_index;
+    dma->smmu_owned = own;
+    record(L"SmmuSlot", (smr_index << 16) | cb_index);
+    record(L"SmmuStatus", STATUS_SUCCESS);
+    status = STATUS_SUCCESS;
+done:
+    if (!NT_SUCCESS(status) && cb && dma->smmu_owned) {
+        dma->smr = smr_index;
+        dma->cb = cb_index;
+    }
+    if (!NT_SUCCESS(status)) {
+        record(L"SmmuStatus", status);
+        if (cb_index != MAXULONG && smr_index != MAXULONG && cb) {
+            write_reg(gr, SMMU_S2CR_BASE + smr_index * sizeof(ULONG), SMMU_S2CR_TYPE_FAULT);
+            write_reg(gr, SMMU_SMR_BASE + smr_index * sizeof(ULONG), 0);
+            write_reg(gr1, SMMU_CBA2R_BASE + cb_index * sizeof(ULONG), 0);
+        }
+    }
+    if (cb)
+        MmUnmapIoSpace(cb, page_size);
+    if (gr1)
+        MmUnmapIoSpace(gr1, page_size);
+    MmUnmapIoSpace(gr, SMMU_PAGE_MAP);
+    return status;
+}
+
+static NTSTATUS prepare_dma(MUYU_SPI *spi)
+{
+    DMA_BUFFER *dma = &spi->dma;
+    PHYSICAL_ADDRESS low = {0};
+    PHYSICAL_ADDRESS high;
+    PHYSICAL_ADDRESS boundary = {0};
+    high.QuadPart = 0xFFFFFFFFLL;
+    dma->length = MAX_TRANSFER * 2;
+    dma->allocation = MmAllocateContiguousMemorySpecifyCache(dma->length, low, high,
+        boundary, MmNonCached);
+    if (!dma->allocation) {
+        record(L"DmaAlloc", STATUS_INSUFFICIENT_RESOURCES);
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+    dma->bytes = (volatile UCHAR *)dma->allocation;
+    dma->physical = MmGetPhysicalAddress(dma->allocation);
+    if (dma->physical.QuadPart > 0xFFFFFFFFLL ||
+        dma->physical.QuadPart + dma->length - 1 > 0xFFFFFFFFLL) {
+        free_dma(dma);
+        record(L"DmaAlloc", STATUS_CONFLICTING_ADDRESSES);
         return STATUS_CONFLICTING_ADDRESSES;
-    dma->bytes = WdfCommonBufferGetAlignedVirtualAddress(dma->common);
-    dma->address = address.LowPart;
+    }
+    RtlZeroMemory(dma->allocation, dma->length);
+    KeMemoryBarrier();
+    record(L"DmaPhysLow", dma->physical.LowPart);
+    record(L"DmaPhysHigh", dma->physical.HighPart);
+    NTSTATUS status = configure_smmu(dma);
+    if (!NT_SUCCESS(status)) {
+        free_dma(dma);
+        return status;
+    }
+    record(L"DmaAlloc", STATUS_SUCCESS);
     return STATUS_SUCCESS;
 }
 
 static NTSTATUS dma_loopback(MUYU_SPI *spi);
+static NTSTATUS fifo_transfer(MUYU_SPI *spi, ULONG offset, ULONG length, BOOLEAN reading,
+    BOOLEAN loopback);
+static NTSTATUS fifo_loopback(MUYU_SPI *spi);
+static void cancel_command(PULONG engine);
+static void clear_dma(PULONG engine);
 
 static NTSTATUS start_gpio(MUYU_SPI *spi)
 {
@@ -502,9 +764,70 @@ static NTSTATUS start_gpio(MUYU_SPI *spi)
     return STATUS_SUCCESS;
 }
 
+static void restore_pins(MUYU_SPI *spi)
+{
+    for (ULONG index = 0; spi->pins && index < spi->pin_count; ++index)
+        write_reg(spi->pins, index * PAGE_SIZE, spi->saved_pins[index]);
+    KeMemoryBarrier();
+}
+
+static BOOLEAN fallback_gpio(MUYU_SPI *spi, ULONG block, NTSTATUS status)
+{
+    record(L"HwFallback", block);
+    record(L"HwStatus", status);
+    record(L"DmaBlocked", block);
+    spi->stats.hardware_fallbacks++;
+    spi->stats.hardware_status = status;
+    spi->publish = TRUE;
+    if (!setting_enabled(L"AllowGpioSpi"))
+        return FALSE;
+    if (spi->engine) {
+        write_reg(spi->engine, UKE_GENI_M_CMD_CTRL_REG, UKE_GENI_M_CMD_CANCEL);
+        for (ULONG poll = 0; poll < 100 &&
+            (read_reg(spi->engine, UKE_GENI_STATUS) & UKE_GENI_STATUS_M_ACTIVE); ++poll)
+            KeStallExecutionProcessor(10);
+        write_reg(spi->engine, UKE_GENI_DMA_MODE_EN,
+            read_reg(spi->engine, UKE_GENI_DMA_MODE_EN) & ~1U);
+        write_reg(spi->engine, UKE_GENI_M_IRQ_CLEAR, MAXULONG);
+    }
+    release_dma(&spi->dma);
+    restore_pins(spi);
+    spi->pin_count = 0;
+    spi->use_dma = FALSE;
+    spi->use_gpio = TRUE;
+    spi->failed = FALSE;
+    spi->logged_read = FALSE;
+    spi->logged_frame = FALSE;
+    spi->fast_frame = FALSE;
+    spi->logged_window = FALSE;
+    spi->fast_restored = FALSE;
+    spi->early_pending = FALSE;
+    spi->slow_run = 0;
+    spi->bad_headers = 0;
+    spi->window_frames = 0;
+    spi->trial_frames = 0;
+    spi->use_ordered = FALSE;
+    spi->probing = GPIO_PROBE_LIMIT;
+    spi->gpio_v14 = setting_enabled(L"AllowGpioV14");
+    spi->idle_scan_mode = setting_value(L"IdleScanMode", 2);
+    spi->idle_cut = spi->gpio_v14 && spi->idle_scan_mode == 2 &&
+        setting_enabled(L"AllowIdleCut");
+    if (!NT_SUCCESS(start_gpio(spi))) {
+        spi->failed = TRUE;
+        record(L"HwStatus", STATUS_DEVICE_HARDWARE_ERROR);
+        return FALSE;
+    }
+    record(L"GpioVariant", spi->gpio_v14);
+    record(L"IdleScanMode", spi->idle_scan_mode);
+    record(L"IdleCut", spi->idle_cut);
+    record(L"HwFallback", block);
+    return TRUE;
+}
+
 static NTSTATUS start_engine(WDFDEVICE device, MUYU_SPI *spi)
 {
     UKE_SPI_HW_CONFIG config;
+    UNREFERENCED_PARAMETER(device);
     if (!UkeSpiLookupHardwareConfig(ENGINE_BASE, &config) ||
         config.SeIndex != 4 || config.PinCount != 4 || config.VoteRegOffset != 0x52008 ||
         config.VoteMask != (SPI4_VOTE | WRAPPER_VOTES) ||
@@ -526,42 +849,41 @@ static NTSTATUS start_engine(WDFDEVICE device, MUYU_SPI *spi)
         return STATUS_DEVICE_BUSY;
     ULONG tx = read_reg(engine, UKE_GENI_HW_PARAM_0);
     ULONG rx = read_reg(engine, UKE_GENI_HW_PARAM_1);
-    ULONG interfaces = read_reg(engine, GENI_IF_DISABLE_RO);
-    ULONG dma_if = read_reg(engine, DMA_IF_EN_RO);
-    spi->tx_depth = (tx >> 16) & 0xff;
-    spi->rx_depth = (rx >> 16) & 0xff;
+    ULONG hardware_if = read_reg(engine, UKE_GENI_DMA_IF_EN_RO);
+    spi->tx_depth = (tx >> 16) & 0x3f;
+    spi->rx_depth = (rx >> 16) & 0x3f;
+    if (spi->tx_depth < 4)
+        spi->tx_depth = 16;
+    if (spi->rx_depth < 4)
+        spi->rx_depth = 16;
     record(L"Depth", (spi->tx_depth << 16) | spi->rx_depth);
-    record(L"Interface", interfaces);
-    record(L"DmaIf", dma_if);
+    record(L"Interface", hardware_if);
     record(L"GeniStatus", read_reg(engine, UKE_GENI_STATUS));
     ULONG events = read_reg(engine, UKE_GENI_GSI_EVENT_EN);
     ULONG mode_before = read_reg(engine, UKE_GENI_DMA_MODE_EN);
     record(L"GsiEvents", events);
     record(L"InitialMode", mode_before);
-    spi->use_dma = (interfaces & FIFO_DISABLED) != 0;
-    if (spi->use_dma && !setting_enabled(L"AllowSeDma")) {
-        record(L"DmaBlocked", 1);
-        if (!setting_enabled(L"AllowGpioSpi") || revision != 0x102U || interfaces != 1 ||
-            dma_if != 1 || mode_before != 1 || events != 0xf || read_reg(engine, UKE_GENI_STATUS))
-            return STATUS_NOT_SUPPORTED;
-        spi->use_dma = FALSE;
-        spi->use_gpio = TRUE;
-    }
-    if (spi->use_dma) {
-        if (interfaces == MAXULONG || dma_if == MAXULONG || !(dma_if & 1U))
-            return STATUS_NOT_SUPPORTED;
-        ULONG debug = read_reg(engine, DMA_DEBUG);
-        record(L"DmaDebug", debug);
-        if (debug & DMA_ACTIVE)
-            return STATUS_DEVICE_BUSY;
-        status = prepare_dma(device, &spi->dma);
-        if (!NT_SUCCESS(status))
-            return status;
-    }
+    BOOLEAN dma_capable = hardware_if != MAXULONG && (hardware_if & DMA_IF_PRESENT);
+    spi->use_dma = dma_capable && setting_enabled(L"AllowSeDma");
+    spi->use_gpio = FALSE;
+    record(L"HwPath", spi->use_dma ? 1 : 2);
+    record(L"DmaBlocked", 0);
     if (((tx >> 24) & 0x3f) != 32 || ((rx >> 24) & 0x3f) != 32 ||
         spi->tx_depth < 4 || spi->rx_depth < 4 ||
         spi->tx_depth > FIFO_LIMIT || spi->rx_depth > FIFO_LIMIT)
         return STATUS_NOT_SUPPORTED;
+    NTSTATUS dma_status = STATUS_SUCCESS;
+    if (spi->use_dma) {
+        dma_status = prepare_dma(spi);
+        record(L"HwPrepare", dma_status);
+        if (!NT_SUCCESS(dma_status)) {
+            release_dma(&spi->dma);
+            spi->use_dma = FALSE;
+            record(L"DmaBlocked", DMA_BLOCK_SMMU);
+            record(L"HwStatus", dma_status);
+            record(L"HwPath", 2);
+        }
+    }
     progress(spi, 4);
     spi->pins = map_regs(PIN_BASE, 4 * PAGE_SIZE, PAGE_READWRITE);
     spi->buffer = ExAllocatePool2(POOL_FLAG_NON_PAGED, MAX_TRANSFER, 'ipSM');
@@ -588,6 +910,9 @@ static NTSTATUS start_engine(WDFDEVICE device, MUYU_SPI *spi)
     write_reg(engine, UKE_GENI_M_IRQ_CLEAR, MAXULONG);
     write_reg(engine, UKE_GENI_S_IRQ_CLEAR, MAXULONG);
     write_reg(engine, UKE_GENI_CGC_CTRL, read_reg(engine, UKE_GENI_CGC_CTRL) | 0x7f);
+    if (spi->use_dma)
+        write_reg(engine, UKE_SE_DMA_GENERAL_CFG,
+            read_reg(engine, UKE_SE_DMA_GENERAL_CFG) | 0xf);
     ULONG mode = (read_reg(engine, UKE_GENI_DMA_MODE_EN) & ~1U) | spi->use_dma;
     write_reg(engine, UKE_GENI_DMA_MODE_EN, mode);
     ULONG mode_readback = read_reg(engine, UKE_GENI_DMA_MODE_EN);
@@ -614,12 +939,26 @@ static NTSTATUS start_engine(WDFDEVICE device, MUYU_SPI *spi)
     if (spi->use_dma) {
         status = dma_loopback(spi);
         record(L"Loop", status);
-        if (!NT_SUCCESS(status))
+        if (!NT_SUCCESS(status)) {
+            if (fallback_gpio(spi, DMA_BLOCK_LOOPBACK, status))
+                return STATUS_SUCCESS;
             return status;
+        }
+        record(L"HwSpi", 1);
+        record(L"DmaBlocked", 0);
     } else {
         write_reg(engine, UKE_GENI_RX_WATERMARK, 0);
         write_reg(engine, UKE_GENI_RX_RFR_WATERMARK, spi->rx_depth - 2);
         write_reg(engine, UKE_GENI_TX_WATERMARK, 0);
+        status = fifo_loopback(spi);
+        record(L"Loop", status);
+        if (!NT_SUCCESS(status)) {
+            if (fallback_gpio(spi, DMA_BLOCK_FIFO, status))
+                return STATUS_SUCCESS;
+            return status;
+        }
+        record(L"HwSpi", 2);
+        record(L"DmaBlocked", 0);
     }
     progress(spi, 5);
     return STATUS_SUCCESS;
@@ -627,6 +966,13 @@ static NTSTATUS start_engine(WDFDEVICE device, MUYU_SPI *spi)
 
 static void stop_engine(MUYU_SPI *spi)
 {
+    if (spi->engine) {
+        cancel_command(spi->engine);
+        write_reg(spi->engine, UKE_GENI_DMA_MODE_EN,
+            read_reg(spi->engine, UKE_GENI_DMA_MODE_EN) & ~1U);
+        clear_dma(spi->engine);
+    }
+    release_dma(&spi->dma);
     if (spi->engine)
         MmUnmapIoSpace(spi->engine, PAGE_SIZE);
     if (spi->pins) {
@@ -662,6 +1008,12 @@ static NTSTATUS EnterD0(WDFDEVICE device, WDF_POWER_DEVICE_STATE previous)
     record(L"Revision", 0);
     record(L"Mode", 0);
     record(L"DmaBlocked", 0);
+    record(L"HwPath", 0);
+    record(L"HwSpi", 0);
+    record(L"HwFrames", 0);
+    record(L"HwFallbacks", 0);
+    record(L"HwStatus", 0);
+    record(L"SmmuStatus", 0);
     record(L"GpioSpi", 0);
     record(L"GpioIdle", 0);
     record(L"GpioBefore", 0);
@@ -774,7 +1126,7 @@ static void recover_dma(MUYU_SPI *spi)
             break;
         KeStallExecutionProcessor(5);
     }
-    record(L"AfterReset", read_reg(engine, DMA_DEBUG));
+    record(L"AfterReset", read_reg(engine, UKE_GENI_STATUS));
     clear_dma(engine);
 }
 
@@ -783,9 +1135,11 @@ static NTSTATUS dma_exchange(MUYU_SPI *spi, ULONG length, BOOLEAN reading, BOOLE
     PULONG engine = spi->engine;
     volatile UCHAR *tx = spi->dma.bytes;
     volatile UCHAR *rx = tx + MAX_TRANSFER;
+    ULONG64 tx_physical = spi->dma.physical.QuadPart;
+    ULONG64 rx_physical = tx_physical + MAX_TRANSFER;
     ULONG tx_status = 0, rx_status = 0, irq = 0;
     NTSTATUS status = STATUS_IO_TIMEOUT;
-    if (read_reg(engine, DMA_DEBUG) & DMA_ACTIVE)
+    if (read_reg(engine, UKE_GENI_STATUS) & UKE_GENI_STATUS_M_ACTIVE)
         return STATUS_DEVICE_BUSY;
     for (ULONG index = 0; index < length; ++index)
         tx[index] = reading && !loopback ? 0 : spi->buffer[index];
@@ -797,17 +1151,17 @@ static NTSTATUS dma_exchange(MUYU_SPI *spi, ULONG length, BOOLEAN reading, BOOLE
         reading ? UKE_SPI_M_CMD_TX_AND_RX : UKE_SPI_M_CMD_TX_ONLY, 0));
     if (reading) {
         write_reg(engine, UKE_SE_DMA_RX_IRQ_EN_SET, DMA_EVENTS);
-        write_reg(engine, UKE_SE_DMA_RX_PTR_L, spi->dma.address + MAX_TRANSFER);
-        write_reg(engine, UKE_SE_DMA_RX_PTR_H, 0);
+        write_reg(engine, UKE_SE_DMA_RX_PTR_L, (ULONG)rx_physical);
+        write_reg(engine, UKE_SE_DMA_RX_PTR_H, (ULONG)(rx_physical >> 32));
         write_reg(engine, UKE_SE_DMA_RX_ATTR, 0);
         write_reg(engine, UKE_SE_DMA_RX_LEN, length);
     }
     write_reg(engine, UKE_SE_DMA_TX_IRQ_EN_SET, DMA_EVENTS);
-    write_reg(engine, UKE_SE_DMA_TX_PTR_L, spi->dma.address);
-    write_reg(engine, UKE_SE_DMA_TX_PTR_H, 0);
+    write_reg(engine, UKE_SE_DMA_TX_PTR_L, (ULONG)tx_physical);
+    write_reg(engine, UKE_SE_DMA_TX_PTR_H, (ULONG)(tx_physical >> 32));
     write_reg(engine, UKE_SE_DMA_TX_ATTR, UKE_SE_DMA_TX_ATTR_EOT_BUF);
     write_reg(engine, UKE_SE_DMA_TX_LEN, length);
-    ULONGLONG deadline = KeQueryInterruptTime() + 1500000;
+    ULONGLONG deadline = KeQueryInterruptTime() + HW_TIMEOUT_TICKS;
     do {
         tx_status = read_reg(engine, UKE_SE_DMA_TX_IRQ_STAT);
         rx_status = reading ? read_reg(engine, UKE_SE_DMA_RX_IRQ_STAT) : 0;
@@ -818,8 +1172,7 @@ static NTSTATUS dma_exchange(MUYU_SPI *spi, ULONG length, BOOLEAN reading, BOOLE
             break;
         }
         if ((tx_status & UKE_SE_DMA_DONE) && (!reading || (rx_status & UKE_SE_DMA_DONE)) &&
-            !(read_reg(engine, UKE_GENI_STATUS) & UKE_GENI_STATUS_M_ACTIVE) &&
-            !(read_reg(engine, DMA_DEBUG) & DMA_ACTIVE)) {
+            !(read_reg(engine, UKE_GENI_STATUS) & UKE_GENI_STATUS_M_ACTIVE)) {
             status = STATUS_SUCCESS;
             break;
         }
@@ -837,7 +1190,6 @@ static NTSTATUS dma_exchange(MUYU_SPI *spi, ULONG length, BOOLEAN reading, BOOLE
         record(L"Length", length);
         record(L"Irq", irq);
         record(L"GeniStatus", read_reg(engine, UKE_GENI_STATUS));
-        record(L"DmaDebug", read_reg(engine, DMA_DEBUG));
     }
     if (!NT_SUCCESS(status)) {
         recover_dma(spi);
@@ -1393,47 +1745,67 @@ static NTSTATUS gpio_exchange(MUYU_SPI *spi, ULONG length, BOOLEAN reading)
     return status;
 }
 
-static NTSTATUS exchange(MUYU_SPI *spi, ULONG length, BOOLEAN reading)
+static NTSTATUS fifo_transfer(MUYU_SPI *spi, ULONG offset, ULONG length, BOOLEAN reading,
+    BOOLEAN loopback)
 {
     PULONG engine = spi->engine;
+    PUCHAR buffer = spi->buffer + offset;
     ULONG sent = 0, received = 0;
     ULONG command = reading ? UKE_SPI_M_CMD_TX_AND_RX : UKE_SPI_M_CMD_TX_ONLY;
-    ULONGLONG deadline = KeQueryInterruptTime() + 1500000;
-    if (spi->failed || (read_reg(engine, UKE_GENI_STATUS) & UKE_GENI_STATUS_M_ACTIVE))
-        return STATUS_DEVICE_NOT_READY;
-    if (spi->use_gpio)
-        return gpio_exchange(spi, length, reading);
-    if (spi->use_dma)
-        return dma_exchange(spi, length, reading, FALSE);
+    ULONGLONG deadline = KeQueryInterruptTime() + HW_TIMEOUT_TICKS;
+    if (spi->failed || !length || offset > MAX_TRANSFER || length > MAX_TRANSFER - offset)
+        return STATUS_INVALID_PARAMETER;
+    if (read_reg(engine, UKE_GENI_STATUS) & UKE_GENI_STATUS_M_ACTIVE)
+        return STATUS_DEVICE_BUSY;
     if ((read_reg(engine, UKE_GENI_RX_FIFO_STATUS) & RX_WORD_COUNT) ||
         (read_reg(engine, UKE_GENI_TX_FIFO_STATUS) & TX_WORD_COUNT))
         return STATUS_DEVICE_NOT_READY;
     write_reg(engine, UKE_GENI_M_IRQ_CLEAR, MAXULONG);
     write_reg(engine, UKE_SPI_TX_TRANS_LEN, length);
     write_reg(engine, UKE_SPI_RX_TRANS_LEN, reading ? length : 0);
+    write_reg(engine, UKE_GENI_TX_WATERMARK, 1);
     write_reg(engine, UKE_GENI_M_CMD0, UkeSpiBuildMCmd0((uke_u8)command, 0));
     NTSTATUS result = STATUS_IO_TIMEOUT;
     do {
         ULONG flags = read_reg(engine, UKE_GENI_M_IRQ_STATUS);
-        if (flags & (CMD_FAILURES | FIFO_FAILURES)) {
+        if (flags & (CMD_FAILURES | FIFO_FAILURES | UKE_M_IRQ_CMD_CANCEL |
+            UKE_M_IRQ_CMD_ABORT)) {
             result = STATUS_IO_DEVICE_ERROR;
             break;
         }
         if (reading) {
             ULONG pending = read_reg(engine, UKE_GENI_RX_FIFO_STATUS) & RX_WORD_COUNT;
+            BOOLEAN overrun = FALSE;
             if (pending > spi->rx_depth || pending > (sent - received + 3) / 4) {
                 result = STATUS_DATA_OVERRUN;
                 break;
             }
             for (ULONG index = 0; index < pending; ++index) {
                 ULONG count = min(length - received, 4U);
-                UkeSpiUnpackFifoWord(read_reg(engine, UKE_GENI_RX_FIFO0), spi->buffer + received, count);
+                if (!count) {
+                    overrun = TRUE;
+                    break;
+                }
+                UkeSpiUnpackFifoWord(read_reg(engine, UKE_GENI_RX_FIFO0),
+                    buffer + received, count);
                 received += count;
+            }
+            if (overrun) {
+                result = STATUS_DATA_OVERRUN;
+                break;
             }
         }
         if (flags & UKE_M_IRQ_CMD_DONE) {
             if (sent == length && (!reading || received == length)) {
+                if (read_reg(engine, UKE_GENI_RX_FIFO_STATUS) & RX_WORD_COUNT)
+                    continue;
+                if ((read_reg(engine, UKE_GENI_STATUS) & UKE_GENI_STATUS_M_ACTIVE) ||
+                    (read_reg(engine, UKE_GENI_TX_FIFO_STATUS) & TX_WORD_COUNT)) {
+                    KeStallExecutionProcessor(1);
+                    continue;
+                }
                 write_reg(engine, UKE_GENI_M_IRQ_CLEAR, flags);
+                write_reg(engine, UKE_GENI_TX_WATERMARK, 0);
                 return STATUS_SUCCESS;
             }
             if (sent < length) {
@@ -1451,17 +1823,90 @@ static NTSTATUS exchange(MUYU_SPI *spi, ULONG length, BOOLEAN reading)
             if (reading && sent - received >= 4 * (spi->rx_depth - 1))
                 break;
             ULONG count = min(length - sent, 4U);
-            write_reg(engine, UKE_GENI_TX_FIFO0, reading ? 0 :
-                UkeSpiPackFifoWord(spi->buffer + sent, count));
+            write_reg(engine, UKE_GENI_TX_FIFO0, reading && !loopback ? 0 :
+                UkeSpiPackFifoWord(buffer + sent, count));
             sent += count;
         }
     } while (KeQueryInterruptTime() < deadline);
+    write_reg(engine, UKE_GENI_TX_WATERMARK, 0);
     spi->failed = TRUE;
     ULONG irq = read_reg(engine, UKE_GENI_M_IRQ_STATUS);
     cancel_command(engine);
     record(L"Error", result);
     record(L"Irq", irq);
+    record(L"TxCount", sent);
+    record(L"RxCount", received);
+    record(L"Length", length);
     return result;
+}
+
+static NTSTATUS fifo_loopback(MUYU_SPI *spi)
+{
+    UCHAR pattern[16];
+    for (ULONG index = 0; index < sizeof(pattern); ++index) {
+        pattern[index] = (UCHAR)(0x5AU ^ (index * 13U));
+        spi->buffer[index] = pattern[index];
+    }
+    write_reg(spi->engine, UKE_SPI_LOOPBACK, 1);
+    NTSTATUS status = fifo_transfer(spi, 0, sizeof(pattern), TRUE, TRUE);
+    write_reg(spi->engine, UKE_SPI_LOOPBACK, 0);
+    if (NT_SUCCESS(status) &&
+        RtlCompareMemory(spi->buffer, pattern, sizeof(pattern)) != sizeof(pattern))
+        status = STATUS_DEVICE_DATA_ERROR;
+    if (!NT_SUCCESS(status))
+        spi->failed = FALSE;
+    return status;
+}
+
+static void hardware_frame_account(MUYU_SPI *spi, ULONG length, BOOLEAN reading, ULONG elapsed)
+{
+    if (!reading || (length != TOUCH_READ_BYTES && length != TOUCH_SHORT_BYTES))
+        return;
+    PUCHAR header = spi->buffer + TOUCH_HEADER_OFFSET;
+    BOOLEAN valid = gpio_valid_header(header);
+    ULONG words = valid ? gpio_frame_words(header) : 0;
+    BOOLEAN idle = words == 0x4bfU && header[56] == 3U &&
+        header[24] == spi->idle_scan_mode;
+    if (!valid || !words) {
+        ++spi->stats.bad_headers;
+        spi->publish = TRUE;
+        return;
+    }
+    if (!spi->logged_frame) {
+        spi->logged_frame = TRUE;
+        spi->fast_frame = TRUE;
+        record(L"FrameUs", elapsed);
+        record(L"FastRead", 1);
+    }
+    if (idle) {
+        ++spi->stats.idle_frames;
+        spi->stats.idle_us = elapsed;
+        spi->publish = TRUE;
+    } else {
+        gpio_frame_stats(spi, elapsed, 0);
+    }
+}
+
+static NTSTATUS exchange(MUYU_SPI *spi, ULONG length, BOOLEAN reading)
+{
+    if (spi->use_gpio)
+        return gpio_exchange(spi, length, reading);
+    ULONGLONG start = KeQueryInterruptTime();
+    NTSTATUS status = spi->use_dma ?
+        dma_exchange(spi, length, reading, FALSE) :
+        fifo_transfer(spi, 0, length, reading, FALSE);
+    if (!NT_SUCCESS(status)) {
+        ULONG block = spi->use_dma ? DMA_BLOCK_RUNTIME : DMA_BLOCK_FIFO;
+        if (fallback_gpio(spi, block, status))
+            return gpio_exchange(spi, length, reading);
+        return status;
+    }
+    ++spi->stats.hardware_frames;
+    ULONG elapsed = (ULONG)((KeQueryInterruptTime() - start) / 10);
+    hardware_frame_account(spi, length, reading, elapsed);
+    if (!(spi->stats.hardware_frames % FAST_WINDOW_FRAMES))
+        spi->publish = TRUE;
+    return STATUS_SUCCESS;
 }
 
 static void dispatch(WDFDEVICE device, SPBREQUEST request, size_t length, BOOLEAN reading)

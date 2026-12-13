@@ -25,10 +25,11 @@ if not "!RESULT!"=="0" (
   exit /b !RESULT!
 )
 call "%BIN%\muyu-gpu-test.cmd" run
-set "RESULT=!errorlevel!"
-if not "!RESULT!"=="0" (
-  echo Adreno test stopped. Use muyu-panel run to test the panel separately after reboot.
-  exit /b !RESULT!
+set "GPU_RESULT=!errorlevel!"
+if not "!GPU_RESULT!"=="0" (
+  echo Adreno test returned !GPU_RESULT!. Continuing with panel-only test.
+) else (
+  echo Adreno test passed. Continuing with panel test.
 )
 :run
 set "MODE=run"
@@ -44,7 +45,7 @@ echo Confirm only if the whole desktop is visible on both halves.
 "%PANEL%" %MODE%
 set "RESULT=!errorlevel!"
 if exist "%SystemRoot%\Temp\muyu-panel.log" type "%SystemRoot%\Temp\muyu-panel.log" >>"%LOG%"
-if "!RESULT!"=="0" if /i "%~1"=="both" (
+if "!RESULT!"=="0" if /i "%~1"=="both" if "!GPU_RESULT!"=="0" (
   echo Repeating the Adreno draw through MuyuPanel.
   "X:\Muyu\Graphics\muyu-gpu.exe" --dpu-session >>"%LOG%" 2>&1
   set "RESULT=!errorlevel!"
@@ -54,6 +55,9 @@ if "!RESULT!"=="0" if /i "%~1"=="both" (
     "%PANEL%" restore >>"%LOG%" 2>&1
     >>"%LOG%" echo Recovery returned !errorlevel!
   )
+)
+if "!RESULT!"=="0" if /i "%~1"=="both" if not "!GPU_RESULT!"=="0" (
+  echo Adreno test was not successful; panel-only output is retained.
 )
 if not "!RESULT!"=="8" "%BIN%\muyu-devices.exe" --report >>"%LOG%" 2>&1
 if exist "%SystemRoot%\inf\setupapi.dev.log" copy /b /y "%SystemRoot%\inf\setupapi.dev.log" "%DEST%\muyu-panel-setupapi.log" >nul

@@ -53,13 +53,15 @@ STATIC
 EFI_STATUS
 Preflight (
   VOID    **Clock,
-  BOOLEAN Report
+  BOOLEAN Report,
+  BOOLEAN RequireIdle
   )
 {
   STATIC CONST UINT32 Ranges[][2] = {
     { LINK_PARF, 0x8000 }, { LINK_DBI, 0x2000000 }, { 0x01D00000, 0x15000 },
     { 0x00100000, 0x200000 }, { 0x01F00000, 0x100000 },
-    { LINK_PERST, 0x1000 }, { LINK_CLKREQ, 0x1000 }
+    { LINK_PERST, 0x1000 }, { LINK_CLKREQ, 0x1000 },
+    { 0x62000000, 0x02000000 }
   };
   STATIC EFI_GUID *CONST Protocols[] = {
     &gEfiPciRootBridgeIoProtocolGuid, &gEfiPciHostBridgeResourceAllocationProtocolGuid,
@@ -87,11 +89,13 @@ Preflight (
       (gDS == NULL) || (gDS->GetMemorySpaceDescriptor == NULL)) {
     return EFI_UNSUPPORTED;
   }
-  for (UINTN Index = 0; Index < ARRAY_SIZE (Protocols); Index++) {
-    VOID *Interface = NULL;
-    if (gBS->LocateProtocol (Protocols[Index], NULL, &Interface) != EFI_NOT_FOUND) {
-      Busy |= 1U << Index;
-      Status = EFI_ACCESS_DENIED;
+  if (RequireIdle) {
+    for (UINTN Index = 0; Index < ARRAY_SIZE (Protocols); Index++) {
+      VOID *Interface = NULL;
+      if (gBS->LocateProtocol (Protocols[Index], NULL, &Interface) != EFI_NOT_FOUND) {
+        Busy |= 1U << Index;
+        Status = EFI_ACCESS_DENIED;
+      }
     }
   }
   for (UINTN Index = 0; Index < ARRAY_SIZE (Ranges); Index++) {
@@ -131,7 +135,7 @@ MuyuLinkInspect (
 {
   VOID *Clock;
 
-  return Preflight (&Clock, TRUE);
+  return Preflight (&Clock, TRUE, TRUE);
 }
 
 EFI_STATUS
@@ -200,7 +204,7 @@ MayAccess (
       ((Link->Held & HELD_PHY) == 0)) {
     return FALSE;
   }
-  if ((Address >= LINK_DBI) && (Address <= LINK_DBI + 0xF18)) {
+  if ((Address >= LINK_DBI) && (Address <= LINK_DBI + 0xF1C)) {
     return TRUE;
   }
   if ((Address == LINK_ELBI) && !Write) {
@@ -209,10 +213,46 @@ MayAccess (
   if ((Address >= LINK_ATU) && (Address <= LINK_ATU + 24)) {
     return Link->Stage >= MuyuLinkConfig;
   }
-  return !Write && (Link->Stage == MuyuLinkEndpoint) &&
-         ((Link->Held & (HELD_LTSSM | HELD_ATU)) == (HELD_LTSSM | HELD_ATU)) &&
-         ((Address == LINK_CFG) || (Address == LINK_CFG + 4) || (Address == LINK_CFG + 8) ||
-          (Address == LINK_CFG + 12) || (Address == LINK_CFG + 0x2C));
+  if ((Address >= LINK_CFG) && (Address < LINK_CFG + 0x200000)) {
+    return (Link->Stage >= MuyuLinkEndpoint) &&
+           ((Link->Held & (HELD_LTSSM | HELD_ATU)) == (HELD_LTSSM | HELD_ATU));
+  }
+  return FALSE;
+}
+
+EFI_STATUS
+MuyuLinkConfigAccess (
+  MUYU_LINK *Link,
+  UINT32    Address,
+  UINTN     Width,
+  BOOLEAN   Write,
+  UINT32    *Value
+  )
+{
+  EFI_STATUS Status;
+
+  if ((Link == NULL) || (Value == NULL) ||
+      ((Width != 1) && (Width != 2) && (Width != 4)) ||
+      ((Address & (Width - 1)) != 0)) {
+    return EFI_INVALID_PARAMETER;
+  }
+  LINK_REQUIRE (MuyuLinkCheck (Link));
+  if (!MayAccess (Link, Address, Write)) {
+    return EFI_ACCESS_DENIED;
+  }
+  Link->LastAddress = Address;
+  Link->LastValue = Write ? *Value : MAX_UINT32;
+  if (Write) {
+    Status = Link->Services->Write32 (Link->Services->Context, Address, *Value);
+  } else {
+    Status = Link->Services->Read32 (Link->Services->Context, Address, Value);
+    Link->LastValue = *Value;
+  }
+  if (EFI_ERROR (Status)) {
+    Link->Uncertain = TRUE;
+    return Status;
+  }
+  return MuyuLinkCheck (Link);
 }
 
 EFI_STATUS
@@ -349,7 +389,7 @@ Start (
   MUYU_LINK *Link
   )
 {
-  LINK_REQUIRE (Preflight (&Link->Clock, FALSE));
+  LINK_REQUIRE (Preflight (&Link->Clock, FALSE, FALSE));
   LINK_REQUIRE (MuyuLinkCheck (Link));
   LINK_REQUIRE (MuyuLinkClockResolve (Link));
   Link->Stage = MuyuLinkPins;

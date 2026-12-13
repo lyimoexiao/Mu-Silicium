@@ -458,19 +458,65 @@ def references(sequence):
     dsc = (ROOT / "Platforms/Xiaomi/muyuPkg/muyu.dsc").read_text(encoding="utf-8")
     for flag in ("PcdLogUsbDevices", "PcdMuyuPanelHandoff"):
         assert f".{flag}|TRUE" in dsc
+    panel_dts = dts.split("qcom,mdss_dsi_o81_36_02_0a_dualdsi_dsc_vid {", 1)[1]
+    timing = panel_dts.split("timing@120 {", 1)[1].split("timing@144 {", 1)[0]
+
+    def dts_value(name):
+        match = re.search(rf"{re.escape(name)} = <0x([0-9a-f]+)>;", timing)
+        assert match, name
+        return int(match.group(1), 16)
+
+    expected_timing = {
+        "qcom,mdss-dsi-panel-width": 0x640,
+        "qcom,mdss-dsi-panel-height": 0x858,
+        "qcom,mdss-dsi-h-front-porch": 0x71,
+        "qcom,mdss-dsi-h-back-porch": 0x10,
+        "qcom,mdss-dsi-h-pulse-width": 0x10,
+        "qcom,mdss-dsi-v-front-porch": 0x1A,
+        "qcom,mdss-dsi-v-back-porch": 0x92,
+        "qcom,mdss-dsi-v-pulse-width": 0x02,
+        "qcom,mdss-dsi-panel-framerate": 0x78,
+        "qcom,mdss-dsi-panel-clockrate": 0x46E19970,
+    }
+    assert {name: dts_value(name) for name in expected_timing} == expected_timing
+    assert expected_timing["qcom,mdss-dsi-panel-width"] + \
+        expected_timing["qcom,mdss-dsi-h-front-porch"] + \
+        expected_timing["qcom,mdss-dsi-h-back-porch"] + \
+        expected_timing["qcom,mdss-dsi-h-pulse-width"] == 1745
+    assert expected_timing["qcom,mdss-dsi-panel-height"] + \
+        expected_timing["qcom,mdss-dsi-v-front-porch"] + \
+        expected_timing["qcom,mdss-dsi-v-back-porch"] + \
+        expected_timing["qcom,mdss-dsi-v-pulse-width"] == 2310
     inf = (PANEL / "MuyuPanel.inf").read_text(encoding="ascii")
     assert "[Panel.NTarm64.10.0]" in inf and "NTarm64.10.0...26100" not in inf
     assert "CatalogFile=MuyuPanel.cat" in inf and "ServiceBinary=%13%\\MuyuPanel.sys" in inf
     assert inf.count("ACPI\\") == 1 and "ACPI\\MYUD0001" in inf and "MYUG" not in inf
+    efi = (BOOT / "MuyuPanel.c").read_text(encoding="utf-8")
+    assert "DTS_HALF_WIDTH" in efi and "DTS_V_TOTAL" in efi and "MDP_H_PERIOD" in efi
+    assert "firmware scanout" in efi and "Ownership=Firmware" in efi
+    code = (PANEL / "panel.c").read_text(encoding="ascii")
+    assert "PostSource" in code and "PresentCount" in code and "FirmwarePost" in code
     loader = (PANEL / "loader.c").read_text(encoding="ascii")
     assert "DisableAutoAcpiPostDeivce" in loader and "attempt < 240" in loader
     assert loader.index('Tool(DRVLOAD') < loader.index('RegDeleteValueW(key, L"Arm")')
+    assert "State=%ls" in loader and "PostSource" in loader and "SystemDPI" in loader
     command = (ROOT / "Resources/PE/muyu-panel.cmd").read_text(encoding="ascii")
     run = command.split(":run\n", 1)[1].split(":restore\n", 1)[0]
     both = command.split(":check\n", 1)[1].split(":run\n", 1)[0]
     assert "goto execute" in run and "muyu-gpu-test.cmd" not in run
     assert 'muyu-gpu-test.cmd" run' in both
-    print("PASS muyu DTS, MYUD0001 read-only resources, USB logging, panel PCDs, exact INF catalog, arm lifetime and standalone run")
+    assert "Continuing with panel-only test" in both and "GPU_RESULT" in both
+    init = (ROOT / "Resources/PE/muyu-pe-init.cmd").read_text(encoding="ascii")
+    assert 'muyu-panel.cmd" run' not in init and "panel check=" in init
+    for script in ("muyu-panel.cmd", "muyu-pe-init.cmd", "startnet.cmd"):
+        text = (ROOT / "Resources/PE" / script).read_text(encoding="ascii")
+        assert not re.search(r"(?i)(applieddpi|logpixels|setdisplayconfig|changedisplaysettings|win8dpiscaling)", text)
+    edid = [int(value, 16) for value in re.search(
+        r"PcdFrameBufferEdid\|\{([^}]+)\}", dsc).group(1).replace("\n", " ").split(",")]
+    assert len(edid) == 128 and not sum(edid) % 256 and edid[126] == 0
+    assert (edid[21], edid[22]) == (24, 16)
+    assert (edid[66], edid[67]) == (239, 163)
+    print("PASS muyu DTS, MYUD0001 read-only resources, USB logging, panel PCDs, exact INF catalog, arm lifetime, manual run, check-only startup and no DPI override")
     old = ROOT / "pe-work/thp17/gpu/source"
     if old.is_dir():
         source = "\n".join((old / path).read_text(encoding="utf-8") for path in
@@ -656,13 +702,13 @@ def regression(library, sequence):
     for index in counters:
         run(f"invalid counter @{index}", COMPROMISED, change={index: 0xFFFFFFFF}, **early)
     run("all_ones", COMPROMISED, change={index: 0xFFFFFFFF for index in counters}, **early)
-    for pulse in (0, 1, 571, 572, 573, 65535):
+    for pulse in (0, 1, 16, 571, 572, 573, 65535):
         change = {index: (572 << 16) | pulse for index, name in enumerate(names) if name.endswith(".hsync")}
-        if 0 < pulse < 572:
+        if pulse == 16:
             run(f"hsync {pulse}", change=change)
         else:
             run(f"hsync {pulse}", COMPROMISED, change=change, **early)
-    print("PASS eight individual all-ones counters plus combined fault and HSYNC pulse 0, 1, 571, 572, 573, 65535")
+    print("PASS eight individual all-ones counters plus combined fault and exact HSYNC pulse 16; 0, 1, 571, 572, 573, 65535 rejected")
     frozen = {
         "all_zero": {index: 0 for index in counters},
         "both_frozen": {index: values[index - 56] for index in counters if index >= 56},

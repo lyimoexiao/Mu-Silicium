@@ -102,6 +102,12 @@
   INF MdeModulePkg/Bus/Usb/UsbKbDxe/UsbKbDxe.inf
   INF MdeModulePkg/Bus/Usb/UsbMassStorageDxe/UsbMassStorageDxe.inf
 
+  # PCIe RC0.  Dispatched after CmdDb/Clock/Npa/ICB and after host mass storage
+  # so the one-shot PDC request file on the diagnostic volume is reachable.
+  # PciBusDxe enumerates the new root bridge before BDS starts.
+  INF MdeModulePkg/Bus/Pci/PciHostBridgeDxe/PciHostBridgeDxe.inf
+  INF MdeModulePkg/Bus/Pci/PciBusDxe/PciBusDxe.inf
+
   INF Binaries/muyu/QcomPkg/Drivers/UsbMsdDxe/UsbMsdDxe.inf
   INF Binaries/muyu/QcomPkg/Drivers/UsbDeviceDxe/UsbDeviceDxe.inf
   FILE DRIVER = CD823A4D-7DEC-4531-AE5D-4134FA4127B8 {

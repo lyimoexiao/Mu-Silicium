@@ -15,6 +15,21 @@ static void sample(int column, int row, unsigned level)
     raw[offset + 1] = (unsigned char)(level >> 8);
 }
 
+static void sample_sensor(int column, int sensorRow, unsigned level)
+{
+    assert(column >= 0 && column < MUYU_COLUMNS && sensorRow >= 0 && sensorRow < MUYU_ROWS);
+    int offset = 320 + 2 * (sensorRow * MUYU_COLUMNS + column);
+    raw[offset] = (unsigned char)level;
+    raw[offset + 1] = (unsigned char)(level >> 8);
+}
+
+static void fill_baseline(void)
+{
+    for (int row = 0; row < MUYU_ROWS; ++row)
+        for (int column = 0; column < MUYU_COLUMNS; ++column)
+            sample(column, row, 10000);
+}
+
 static void set_header(unsigned words, unsigned char subtype)
 {
     raw[256] = 0xa5;
@@ -98,6 +113,25 @@ static void check_swipe(int left, int down)
     assert(matrix.slots[0].active && matrix.slots[0].missed);
     poll_point(-1, 0, 0, 93014, 0);
     assert(!matrix.slots[0].active && matrix.emptyLifts == 1);
+}
+
+static void check_half_swap(void)
+{
+    const int sensorRows[] = {0, 19, 20, 39};
+    fill_baseline();
+    for (unsigned index = 0; index < sizeof(sensorRows) / sizeof(sensorRows[0]); ++index) {
+        int sensorRow = sensorRows[index];
+        int row = (sensorRow + MUYU_ROWS / 2) % MUYU_ROWS;
+        memset(&matrix, 0, sizeof(matrix));
+        sample_sensor(31, sensorRow, 11000);
+        MuyuDecodeValid(&matrix, raw, 0);
+        sample_sensor(31, sensorRow, 10000);
+        assert(matrix.slots[0].active && !matrix.slots[0].weak);
+        assert(matrix.slots[0].horizontal == (2 * 31 + 1) * MUYU_WIDTH / (2 * MUYU_COLUMNS));
+        assert(matrix.slots[0].vertical ==
+            MUYU_HEIGHT - (2 * row + 1) * MUYU_HEIGHT / (2 * MUYU_ROWS));
+    }
+    puts("PASS raw sensor half swap: 0->20, 19->39, 20->0, 39->19 before HID");
 }
 
 static void check_gap(int stepX, int stepY, unsigned invalid)
@@ -194,9 +228,8 @@ int main(void)
     check_first_gap(906, 428, 120000, 1);
     check_first_gap(906, 428, 120001, 0);
     puts("PASS THP17 first-gap timing, distance and retap isolation");
-    for (int row = 0; row < MUYU_ROWS; ++row)
-        for (int column = 0; column < MUYU_COLUMNS; ++column)
-            sample(column, row, 10000);
+    fill_baseline();
+    check_half_swap();
     for (int left = 0; left < 2; ++left)
         for (int down = 0; down < 2; ++down)
             check_swipe(left, down);

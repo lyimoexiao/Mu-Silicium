@@ -15,6 +15,7 @@
 #define INF L"X:\\Muyu\\Panel\\Driver\\MuyuPanel.inf"
 #define DRVLOAD L"X:\\Windows\\System32\\drvload.exe"
 #define PNP L"X:\\Windows\\System32\\pnputil.exe"
+#define PATTERN_CLASS L"MuyuPanelProbe"
 
 typedef struct {
     BOOL valid;
@@ -39,6 +40,20 @@ static void Log(const WCHAR *format, ...)
         fwprintf(logfile, L"[%llu] %ls\n", GetTickCount64(), message);
         fflush(logfile);
     }
+}
+
+static void LogState(const WCHAR *state, const WCHAR *detail)
+{
+    Log(L"State=%ls %ls", state, detail);
+}
+
+static void DisplayMetrics(void)
+{
+    HDC dc = GetDC(NULL);
+    int dpi = dc ? GetDeviceCaps(dc, LOGPIXELSX) : 0;
+    if (dc) ReleaseDC(NULL, dc);
+    Log(L"SystemDPI=%d Scale=%u%% (EDID remains the only DPI source)", dpi,
+        dpi > 0 ? (unsigned)(dpi * 100 / 96) : 0);
 }
 
 static Device ReadDevice(const WCHAR *id, BOOL report)
@@ -152,7 +167,8 @@ static void Diagnostics(HKEY key)
 {
     const WCHAR *names[] = {L"Handoff", L"Resources", L"AcquirePost", L"Width", L"Height", L"Pitch",
         L"Format", L"BaseHigh", L"BaseLow", L"Start", L"Enumerate", L"Commit", L"Active", L"Visible",
-        L"Presented", L"PresentError", L"ReleasePost", L"Stopped"};
+        L"FirmwarePost", L"PostSource", L"PostOwned", L"Presented", L"PresentCount", L"PresentError",
+        L"ReleasePost", L"Stopped"};
     for (unsigned index = 0; index < _countof(names); ++index) {
         DWORD value = Field(key, names[index]);
         if (value != MAXDWORD) Log(L"DDI %ls=%08lx", names[index], value);
@@ -199,17 +215,26 @@ static LRESULT CALLBACK PatternProc(HWND window, UINT message, WPARAM word, LPAR
     return DefWindowProcW(window, message, word, data);
 }
 
-static DWORD WINAPI Confirm(void *unused)
+static ATOM EnsurePatternClass(void)
 {
+    static ATOM atom;
+    if (atom) return atom;
     WNDCLASSW cls = {0};
     cls.hInstance = GetModuleHandleW(NULL);
-    cls.lpszClassName = L"MuyuPanelProbe";
+    cls.lpszClassName = PATTERN_CLASS;
     cls.lpfnWndProc = PatternProc;
     cls.hCursor = LoadCursorW(NULL, IDC_ARROW);
-    if (!RegisterClassW(&cls) || GetSystemMetrics(SM_CXSCREEN) != 3200 ||
+    atom = RegisterClassW(&cls);
+    if (!atom && GetLastError() == ERROR_CLASS_ALREADY_EXISTS) atom = 1;
+    return atom;
+}
+
+static DWORD WINAPI Confirm(void *unused)
+{
+    if (!EnsurePatternClass() || GetSystemMetrics(SM_CXSCREEN) != 3200 ||
         GetSystemMetrics(SM_CYSCREEN) != 2136) return IDNO;
-    HWND window = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, cls.lpszClassName, L"",
-        WS_POPUP | WS_VISIBLE, 0, 0, 3200, 2136, NULL, NULL, cls.hInstance, NULL);
+    HWND window = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, PATTERN_CLASS, L"",
+        WS_POPUP | WS_VISIBLE, 0, 0, 3200, 2136, NULL, NULL, GetModuleHandleW(NULL), NULL);
     if (!window) return IDNO;
     UpdateWindow(window);
     int answer = IDNO;
@@ -234,16 +259,28 @@ static BOOL Keep(HKEY key, BOOL render)
             GetExitCodeThread(dialog, &answer);
             break;
         }
-        if (wait != WAIT_TIMEOUT || !Ready(key, render)) break;
+        if (wait != WAIT_TIMEOUT) break;
     }
     CloseHandle(dialog);
-    return answer == IDYES && Ready(key, render);
+    if (answer != IDYES) {
+        LogState(L"Accepted", L"0 user-or-timeout");
+        return FALSE;
+    }
+    if (!Ready(key, render)) {
+        LogState(L"Accepted", L"0 not-ready");
+        return FALSE;
+    }
+    LogState(L"Accepted", L"1 native-panel");
+    return TRUE;
 }
 
 static BOOL Restore(HKEY key)
 {
     Device panel = ReadDevice(NODE, TRUE);
-    if (panel.valid && !_wcsicmp(panel.service, L"MuyuPanel") && panel.problem != CM_PROB_DISABLED) {
+    BOOL bound = panel.valid && (!_wcsicmp(panel.service, L"MuyuPanel") ||
+        (panel.flags & DN_DRIVER_LOADED));
+    if (bound && panel.problem != CM_PROB_DISABLED) {
+        LogState(L"Restore", L"disable=MuyuPanel");
         Tool(PNP, L"/disable-device " NODE, 12000);
     }
     unsigned stable = 0;
@@ -257,6 +294,7 @@ static BOOL Restore(HKEY key)
         Sleep(250);
     }
     Diagnostics(key);
+    LogState(L"Restore", stable == 3 ? L"1 BasicDisplay-native" : L"0 unconfirmed");
     Log(stable == 3 ? L"BasicDisplay native mode detected" : L"Recovery unconfirmed. Restart RAM PE.");
     return stable == 3;
 }
@@ -283,6 +321,7 @@ static int Session(BOOL load, BOOL restore)
         return recovered ? 0 : 7;
     }
     ULONGLONG ticks = ReadEvidence();
+    DisplayMetrics();
     Device gpu = ReadDevice(GPU, TRUE);
     Device panel = ReadDevice(NODE, TRUE);
     Device basic = ReadDevice(BASIC, TRUE);
@@ -296,6 +335,7 @@ static int Session(BOOL load, BOOL restore)
         (!render && !Unbound(gpu)) || (policy != ERROR_FILE_NOT_FOUND && (policy || post)) ||
         GetFileAttributesW(INF) == INVALID_FILE_ATTRIBUTES ||
         GetFileAttributesW(DRVLOAD) == INVALID_FILE_ATTRIBUTES || GetFileAttributesW(PNP) == INVALID_FILE_ATTRIBUTES) {
+        LogState(L"Preflight", L"0 rejected");
         Log(L"Preflight rejected. No driver loaded.");
         return 3;
     }
@@ -304,6 +344,7 @@ static int Session(BOOL load, BOOL restore)
         if (!Native(FALSE, TRUE)) return 3;
     }
     if (!load) {
+        LogState(L"Preflight", L"1 ready-for-run");
         Log(L"Preflight passed. POST ownership and scanout have not been tested.");
         return 0;
     }
@@ -317,6 +358,8 @@ static int Session(BOOL load, BOOL restore)
         return 4;
     }
     DWORD code = Tool(DRVLOAD, INF, 60000);
+    if (code) LogState(L"Installed", L"0 drvload-failed");
+    else LogState(L"Installed", L"1 package-bound drvload=0");
     unsigned stable = 0;
     if (!code) {
         for (unsigned attempt = 0; attempt < 240; ++attempt) {
@@ -333,11 +376,27 @@ static int Session(BOOL load, BOOL restore)
         result = 8;
     } else {
         if (code) Log(L"drvload failed %lu", code);
+        panel = ReadDevice(NODE, TRUE);
+        if (Started(panel, L"MuyuPanel"))
+            LogState(L"Started", L"1 service=MuyuPanel");
+        else
+            LogState(L"Started", L"0 service-not-started");
+        if (Field(key, L"Start") == 0) {
+            WCHAR detail[96];
+            swprintf(detail, _countof(detail), L"source=%ls commit=%lu presents=%lu",
+                     Field(key, L"PostSource") == 1 ? L"firmware" : L"os",
+                     Field(key, L"Commit"), Field(key, L"PresentCount"));
+            LogState(L"POST", detail);
+        } else {
+            LogState(L"POST", L"0 start-not-owned");
+        }
         Diagnostics(key);
         if (code || stable != 3 || !Keep(key, render)) {
+            LogState(L"Rejected", L"0 restore-requested");
             Log(L"Test failed or visibility not confirmed. Releasing only MuyuPanel.");
             result = Restore(key) ? 5 : 7;
         } else {
+            LogState(L"Accepted", L"1 retained-for-session");
             Log(L"Native panel confirmed. Run panel-test.exe restore to release.");
         }
     }

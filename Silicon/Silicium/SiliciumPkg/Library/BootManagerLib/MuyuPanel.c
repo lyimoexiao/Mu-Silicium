@@ -17,6 +17,19 @@
 #define MUYU_CC   0x0AF08000U
 #define MUYU_FB   0xE3940000U
 #define HALF_SIZE ((2136U << 16) | 1600U)
+#define DTS_HALF_WIDTH 0x640U
+#define DTS_HEIGHT     0x858U
+#define DTS_H_FRONT    0x71U
+#define DTS_H_BACK     0x10U
+#define DTS_H_PULSE    0x10U
+#define DTS_V_FRONT    0x1AU
+#define DTS_V_BACK     0x92U
+#define DTS_V_PULSE    0x02U
+#define DTS_H_TOTAL    (DTS_HALF_WIDTH + DTS_H_FRONT + DTS_H_BACK + DTS_H_PULSE)
+#define DTS_V_TOTAL    (DTS_HEIGHT + DTS_V_FRONT + DTS_V_BACK + DTS_V_PULSE)
+#define DTS_FRAMERATE  120U
+#define DTS_CLOCKRATE  0x46E19970U
+#define MDP_H_PERIOD   572U
 
 #pragma pack (1)
 typedef struct {
@@ -34,6 +47,8 @@ typedef struct {
 
 STATIC_ASSERT (sizeof (MUYU_PANEL_TABLE) == 76, "MYDP revision 1");
 STATIC_ASSERT (OFFSET_OF (MUYU_PANEL_TABLE, Ticks) == 68, "MYDP tick offset");
+STATIC_ASSERT (HALF_SIZE == ((DTS_HEIGHT << 16) | DTS_HALF_WIDTH), "DTS panel size");
+STATIC_ASSERT (DTS_V_TOTAL == 2310, "DTS vertical total");
 
 typedef struct {
   UINT32 Pipe[2][10];
@@ -142,8 +157,8 @@ LayoutValid (
 
   if ((Control[0] != 0x0100002D) || (Control[1] != Control[0]) ||
       ((Control[2] != BIT1) && (Control[2] != (BIT1 | BIT2))) || (Control[3] != 0x30000) ||
-      (Horizontal != 572) || (Pulse == 0) || (Pulse >= Horizontal) ||
-      (Layout->Timing[0][2] != Horizontal * 2310) ||
+      (Horizontal != MDP_H_PERIOD) || (Pulse != DTS_H_PULSE) ||
+      (Layout->Timing[0][2] != MDP_H_PERIOD * DTS_V_TOTAL) ||
       (CompareMem (Layout->Timing[0], Layout->Timing[1], sizeof (Layout->Timing[0])) != 0)) {
     return FALSE;
   }
@@ -235,6 +250,14 @@ PublishPanel (
   if ((CompareMem (&First.Layout, Layout, sizeof (*Layout)) != 0) || !LayoutValid (Layout)) {
     return EFI_COMPROMISED_DATA;
   }
+  UnicodeSPrint (
+    Message, sizeof (Message),
+    L"DPU DTS dualdsi %ux%u@%u hfp=%u hbp=%u hpw=%u vfp=%u vbp=%u vpw=%u htotal=%u vtotal=%u clock=%x mdp-hperiod=%u",
+    DTS_HALF_WIDTH, DTS_HEIGHT, DTS_FRAMERATE, DTS_H_FRONT, DTS_H_BACK, DTS_H_PULSE,
+    DTS_V_FRONT, DTS_V_BACK, DTS_V_PULSE, DTS_H_TOTAL, DTS_V_TOTAL, DTS_CLOCKRATE, MDP_H_PERIOD
+    );
+  MuBootLogWrite (Message);
+  MuBootLogWrite (L"DPU handoff validates firmware scanout; panel power, backlight and DSI timing remain firmware-owned");
   if ((gBS->LocateProtocol (&gEfiAcpiTableProtocolGuid, NULL, (VOID **)&Acpi) != EFI_SUCCESS) ||
       (Acpi == NULL) || (Acpi->InstallAcpiTable == NULL)) {
     return EFI_NOT_FOUND;
@@ -277,7 +300,7 @@ MuyuPanelHandoff (
   if (!Attempted) {
     Attempted = TRUE;
     Status = PublishPanel ();
-    UnicodeSPrint (Message, sizeof (Message), L"DPU MYDP THP19 Handoff=%r", Status);
+    UnicodeSPrint (Message, sizeof (Message), L"DPU MYDP THP19 Handoff=%r Ownership=Firmware", Status);
     MuBootLogWrite (Message);
   }
 }
