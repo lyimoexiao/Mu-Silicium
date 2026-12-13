@@ -16,6 +16,12 @@ THP16.1 两次启动的 Menu 和 Ready 均未发现 PCI 根桥。GPIO 33 和 35 
 
 THP17 记录 `CmdDb`、`Rpmh`、`Npa`、`Icb`、`Hwio`、`Rsc` 协议句柄数。`PCI RC0 GCD` 的位 0 至 7 依次对应 PARF、PHY、DBI/ELBI、iATU、CFG、SM、CRM、RSCC。`MMIO` 和 `UC` 要求完整覆盖，`Owned` 表示某段有所有者，`Unknown` 表示描述符不完整或查询失败。代码只检查现有映射和协议，未申请供电、配置引脚、训练链路或发布根桥。`muyu-inventory.log` 另存 ACPI 和 PCI 总线设备 ID，便于区分根桥缺失、根桥未启动、下游无端点和驱动未绑定。
 
+THP17 实机两阶段均为 `MMIO=E0 UC=E0 Owned=0 Unknown=0`，仅 SM、CRM、RSCC 已映射。THP18 按原厂 DAL 的完整范围声明 AHB 和 AXI，不拆分 GCC 或 RSCC。`PCI RC0 AHB` 和 `PCI RC0 AXI` 逐段核对属性和所有者。`Valid=1` 仅表示整段为可读、无登记所有者的 UC MMIO。`FirstIssue` 是首个异常地址。AXI 映射止于 `0x61FFFFFF`，未覆盖 DTS 中下游 BAR 窗口的最后 32 MiB。
+
+Menu 阶段无根桥且只有一个 CmdDb 提供者时，先核对原厂协议版本、入口、代码 CRC 和表地址，再查询 `SN4 SH1 SH0 MC0 ACV`。`BCM=1F` 表示五项均可解析。没有提交互连或电源投票。`Radio Menu PMIC` 和 `Radio Ready PMIC` 记录九路供电的 `PPID=APID/身份/状态/运行设定码`，均为十六进制。未就绪记为 `0`，复读变化为 `FFFFFFFE`，其他未确认情况为 `FFFFFFFF`。设定码不能直接当作实际电压。使用 `python tools/check_muyu_radio.py --zig <zig.exe>` 可检查两个原厂窗口、寄存器表和模拟读错误。
+
+原厂 AOP 的 S3E 静态范围为 1600–2400 mV。在本机备份的离线指令回放中，SID 0 的 `0x70AC=1` 会将其改为 806–1003 mV，`0x70AE` 非零则将 S1B 下限提高至 1880 mV。历史 XBL 日志显示选择了 HMT，当前选择值和实际稳压状态仍待确认。THP18 未修改这些字段，未训练 PCIe 链路，也未安装根桥、MCFG 或 IORT。
+
 `Radio Ready GCD` 按页记录三个十六进制掩码。`MMIO` 表示完整覆盖，`UC` 表示满足上述缓存和读权限条件，`Owned` 表示有镜像或设备句柄。低六位依次对应 `0x01D01000` 起的六页 CRM，位 6–9 对应 `0x01D07000` 起的四页 SM。位 10 为 GCC `0x00152000`，位 11 为 GPIO 33 `0x0F121000`。掩码仅描述映射，不能证明供电、访问许可或所有权已转交。
 
 1. 在同一次启动的 `muyu-boot.log` 中比较 `Root`、`Host`、`Enum`、`Io`、`Clock`。它们分别统计 RootBridgeIo、HostBridgeResourceAllocation、PciEnumerationComplete、PciIo 和 Qualcomm Clock 协议句柄。`0` 表示未找到，`-1` 表示查询失败。`Root` 与 `Io` 各记录前四条路径。`UsbHc=Success` 表示同一句柄提供 USB 主控协议，可能来自 xHCI 仿真。仅凭 `Io` 非零无法判断 PCIe 已建链。
@@ -47,6 +53,21 @@ THP17 记录 `CmdDb`、`Rpmh`、`Npa`、`Icb`、`Hwio`、`Rsc` 协议句柄数�
 IORT 检查针对本板预期的单段、APPS SMMUv2、单 ITS 拓扑。依据 `Mu_Basecore/MdePkg/Include/IndustryStandard/IoRemappingTable.h`，检查校验和、边界、节点类型和两条 ID 路由。未覆盖所有合法 ACPI 拓扑。测试使用内存构造的数据，未输出或安装 IORT。`pcie_merged.aml` 仅用于在 DSDT 副本中验证符号与固定资源，不可直接用于固件。
 
 ## Windows 包
+
+`wlan/` 提供独立的 ARM64 WinPE 测试程序和构建脚本。它从本地 Windows 镜像的恢复环境组件库提取对应 26100.1 的微软文件，复核签名、驱动依赖和目标 PE 导入。测试包与 `boot.wim` 分开，不随系统启动。仓库不含微软文件、高通固件、驱动包或板级数据。
+
+从仓库根目录构建，准备 `packages/install.wim` 索引 3、`pe-work/radio/catalog/d8265830-14dc-43bb-9a44-33e654974577.cab`、wimlib、7-Zip、Windows SDK 26100、LLVM 和安装了 `pefile`、`python-registry` 的 Python。构建脚本固定核对本轮安装镜像、WinRE 及 CAB 的摘要。`MUYU_PE_WIM` 指向要验证的实际 PE，`MUYU_WLAN_DIR` 为新的输出目录。
+
+```powershell
+$env:MUYU_PE_WIM = "$PWD\pe-work\adk-test\boot.wim"
+$env:MUYU_WLAN_DIR = "$PWD\pe-work\wlan-test"
+python -B Resources/Drivers/muyu-radio/wlan/build.py
+python -B Resources/Drivers/muyu-radio/wlan/verify.py
+```
+
+将验证过的 `manual` 目录单独放在诊断盘上，例如 `muyu-wlan`。在全新启动的 ARM64 RAM PE 中进入该目录，依次运行 `check.cmd`、`stack.cmd RAM-ONLY`、`status.cmd`。仅在前一步成功时继续。第二步在内存系统中登记组件和网络过滤器，失败后重启 PE 即可丢弃本次修改。`WLAN API OK, interface count=0` 仅说明 API 可用。原始恢复环境与本版都有七项 WlanSvc 延迟导入尚待运行时核对。未在实机验证服务启动。
+
+`radio.cmd` 是独立的原厂驱动绑定实验。当前缺少真实 PCI 端点和板级数据验证，不运行该项。加载不匹配的板文件可能导致系统挂起或蓝屏。此工具不会主动扫描、联网或收集凭据。
 
 Microsoft Update Catalog ID 为 `d8265830-14dc-43bb-9a44-33e654974577`。CAB SHA256 为 `5B2933F8C066C392CC70A30CF65E96207D4E5CDC6D0E20FB2BBE998234494A41`。目录下载链接固定在 `verify_pcie.ps1`。CAB 与解包目录逐字节核对，CAT 由 Microsoft Windows Hardware Compatibility Publisher 签名，SYS 由 QUALCOMM Inc. 签名。SignTool `/kp /c` 验证 33 个成员，包括 INF、SYS 和固件。
 

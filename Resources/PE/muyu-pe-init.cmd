@@ -79,7 +79,7 @@ reg query "HKLM\SYSTEM\CurrentControlSet\Enum\ACPI\MYUP0001" >nul 2>&1 || exit /
 call :destination
 set "LOG=%DEST%\muyu-shutdown.log"
 if /i "%DEST%"=="X:" echo USB log unavailable. Take a photo if shutdown fails.
->>"%LOG%" echo [%DATE% %TIME%] THP17 before shutdown
+>>"%LOG%" echo [%DATE% %TIME%] THP18 before shutdown
 "%SystemRoot%\System32\muyu-devices.exe" --report >>"%LOG%" 2>&1
 >>"%LOG%" echo [%DATE% %TIME%] Calling wpeutil shutdown
 echo Requesting shutdown. Keep the USB drive connected until power off.
@@ -123,7 +123,7 @@ set "ADSP_QUERY=skipped"
 set "SSC_QUERY=skipped"
 set "POWER=skipped"
 echo Logging to %LOG%
-echo ===== muyu THP17 %DATE% %TIME% =====>>"%LOG%"
+echo ===== muyu THP18 %DATE% %TIME% =====>>"%LOG%"
 call :observer MYUA0001 muyuadsp
 set "ADSP_LOAD=!errorlevel!"
 if "%ADSP_LOAD%"=="0" (

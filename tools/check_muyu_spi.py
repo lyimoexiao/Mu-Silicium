@@ -170,8 +170,12 @@ int main(void) {
     reset(0);
     assert(!start());
     invalid=reads+1;
+    bus.fast_restored=bus.early_pending=TRUE;
+    bus.slow_run=7;
+    bus.stats.early_failures=1;
     stop_engine(&bus);
     assert(vote==0x043c0000 && writes==1 && !maps);
+    assert(!bus.fast_restored && !bus.early_pending && !bus.slow_run && !bus.stats.early_failures);
     puts("PASS mapping failures, readback, invalid register, unstable samples, timeout, rollback and concurrent changes");
 }
 '''
@@ -182,9 +186,11 @@ transfer = stub + r'''
 #define min(left, right) ((left) < (right) ? (left) : (right))
 #define STATUS_DEVICE_DATA_ERROR 104
 #define STATUS_BUFFER_TOO_SMALL 105
+#define STATUS_DEVICE_PROTOCOL_ERROR 106
 ''' + types + r'''
-static ULONG pins[4096], phase, position, blocks, timeout_block, ticks, selected;
-static ULONG wire, rejection, ordered_ticks;
+static ULONG pins[4096], phase, position, blocks, timeout_block, selected;
+static ULONG wire, rejection, ordered_ticks, writing;
+static ULONGLONG ticks;
 static UCHAR frame[TOUCH_READ_BYTES], data[TOUCH_READ_BYTES+2];
 static MUYU_SPI bus;
 static void record(const wchar_t *name, ULONG value) {
@@ -198,14 +204,15 @@ static ULONGLONG tick(void) {
         ++blocks;
         assert(!phase && !pins[2049] && position==8*min(blocks*64,wire));
         ticks+=bus.use_ordered ? ordered_ticks : 5000;
-        if(blocks==timeout_block) ticks=GPIO_TIMEOUT_TICKS;
+        if(blocks==timeout_block) ticks+=GPIO_TIMEOUT_TICKS;
     }
     return ticks;
 }
 #define KeQueryInterruptTimePrecise(counter) tick()
 static void MemoryBarrier(void) {
     if(phase) {
-        assert(!bus.use_ordered && (phase==1 || phase==3));
+        assert((!bus.use_ordered && (phase==1 || phase==3)) ||
+               (bus.gpio_v14 && bus.use_ordered && phase==1));
         ++phase;
     } else assert(!position);
 }
@@ -213,7 +220,7 @@ static void WriteULongNoFence(volatile ULONG *address, ULONG value) {
     assert(address==pins+2049 && *address!=value && !pins[3073]);
     if(value) {
         assert(!phase && value==2);
-        phase=bus.use_ordered ? 2 : 1;
+        phase=bus.use_ordered && !bus.gpio_v14 ? 2 : 1;
     } else {
         assert(phase==4);
         phase=0;
@@ -227,7 +234,7 @@ static ULONG ReadULongNoFence(const volatile ULONG *address) {
     return 0xfffffffeU | ((frame[position/8] >> (7-position%8)) & 1);
 }
 static void WriteULongRelease(volatile ULONG *address, ULONG value) {
-    assert(bus.use_ordered && value==2);
+    assert(bus.use_ordered && !bus.gpio_v14 && value==2);
     WriteULongNoFence(address,value);
 }
 static ULONG ReadULongAcquire(const volatile ULONG *address) {
@@ -235,10 +242,30 @@ static ULONG ReadULongAcquire(const volatile ULONG *address) {
     return ReadULongNoFence(address);
 }
 static void write_reg(PULONG base, ULONG offset, ULONG value) {
-    assert(base==pins && !phase && (offset==PIN_SELECT+4 || offset==PIN_MOSI+4));
+    assert(base==pins && (value==PIN_HIGH || value==0));
+    if(offset==PIN_SELECT+4) {
+        assert(!phase && !pins[2049] && pins[3073]!=value);
+    } else if(offset==PIN_MOSI+4) {
+        assert(!phase && (pins[3073] ? !value : writing));
+    } else {
+        assert(offset==PIN_CLOCK+4 && !pins[3073] && pins[2049]!=value);
+        if(value) {
+            assert(!phase && position<8*wire);
+            if(writing) assert(pins[1025]==((bus.buffer[position/8]>>(7-position%8))&1)*2);
+            phase=1;
+        } else {
+            assert(phase==(writing ? 1 : 2));
+            ++position;
+            phase=0;
+        }
+    }
     base[offset/4]=value;
 }
-static ULONG read_reg(PULONG base, ULONG offset) {assert(0);return 0;}
+static ULONG read_reg(PULONG base, ULONG offset) {
+    assert(!writing && base==pins && offset==PIN_MISO+4 && phase==1);
+    phase=2;
+    return 0xfffffffeU | ((frame[position/8] >> (7-position%8)) & 1);
+}
 ''' + gpio + r'''
 static void make_payload(ULONG words) {
     ULONG sum=0;
@@ -257,7 +284,7 @@ static void reset(void) {
     bus.buffer=data+1;
     bus.pins=pins;
     pins[3073]=2;
-    timeout_block=selected=rejection=0;
+    ticks=timeout_block=selected=rejection=writing=0;
     ordered_ticks=4000;
     for(unsigned index=0;index<TOUCH_READ_BYTES;index++) frame[index]=(UCHAR)index;
     frame[258]=0xa5;
@@ -266,16 +293,23 @@ static void reset(void) {
 static void transfer_frame(ULONG length, NTSTATUS expected) {
     memset(data,0x5a,sizeof(data));
     wire=length;
-    ticks=position=blocks=0;
+    position=blocks=0;
+    ULONG early=bus.stats.early_rejects;
     assert(gpio_exchange(&bus,length,TRUE)==expected);
     ULONG bytes=timeout_block ? min(64*timeout_block,length) : length;
+    if(bus.stats.early_rejects!=early) {
+        assert(expected==STATUS_DEVICE_DATA_ERROR && length==5138 && bus.gpio_v14);
+        bytes=320;
+    }
     assert(position==8*bytes && !memcmp(frame,bus.buffer,bytes) && data[0]==0x5a);
     for(unsigned index=bytes+1;index<sizeof(data);index++) assert(data[index]==0x5a);
     assert(!phase && !pins[2049] && pins[3073]==2 && !pins[1025]);
+    assert(bus.stats.bad_headers==bus.stats.headers[0]+bus.stats.headers[1]);
 }
 static void run(int valid) {
     frame[259]=valid!=0 ? 0x61 : 0;
-    NTSTATUS status=timeout_block ? STATUS_IO_TIMEOUT : (valid!=1 && bus.use_ordered ? STATUS_DEVICE_DATA_ERROR : STATUS_SUCCESS);
+    NTSTATUS status=timeout_block ? STATUS_IO_TIMEOUT : !valid || frame[269] ? STATUS_DEVICE_PROTOCOL_ERROR :
+        valid!=1 && bus.use_ordered ? STATUS_DEVICE_DATA_ERROR : STATUS_SUCCESS;
     transfer_frame(TOUCH_READ_BYTES,status);
 }
 static void touch_frame(unsigned words, unsigned residue) {
@@ -355,7 +389,7 @@ static void check_guards(ULONG length) {
     probe(0xe95,length);
     transfer_frame(length,STATUS_SUCCESS);
     frame[270]^=1;
-    transfer_frame(length,STATUS_DEVICE_DATA_ERROR);
+    transfer_frame(length,length==TOUCH_SHORT_BYTES ? STATUS_DEVICE_DATA_ERROR : STATUS_DEVICE_PROTOCOL_ERROR);
     assert(rejection==1 && !bus.use_ordered && bus.stats.headers[1]==1);
     probe(0,length);
     frame[5137]^=8;
@@ -421,7 +455,177 @@ static void check_untrusted(void) {
         assert(bus.trial_frames==16 && !bus.use_ordered && !bus.stats.frames[1]);
     }
 }
+static void prepare_frame(BOOLEAN variant) {
+    reset();
+    bus.gpio_v14=variant;
+    bus.trial_frames=2*GPIO_TRIAL_PAIRS;
+    touch_frame(0x4bf,0xe95);
+}
+static void set_words(ULONG words) {
+    for(ULONG index=0;index<4;++index) {
+        frame[266+index]=(UCHAR)(words>>(8*index));
+        frame[274+index]=255-frame[266+index];
+    }
+    assert(gpio_valid_header(frame+258));
+}
+static void check_wire_formats(void) {
+    const ULONG illegal[]={0,1,0x4be,0x4c0,0x508,0x50a,0x104bf,0x01000509,MAXULONG};
+    for(ULONG variant=0;variant<2;++variant) {
+        for(ULONG index=0;index<sizeof(illegal)/sizeof(illegal[0]);++index) {
+            prepare_frame(variant);
+            bus.logged_frame=bus.fast_frame=FALSE;
+            set_words(illegal[index]);
+            transfer_frame(5435,STATUS_DEVICE_PROTOCOL_ERROR);
+            assert(!bus.logged_frame && !bus.fast_frame && bus.stats.lengths[2]==1);
+            touch_frame(0x4bf,0xe95);
+            transfer_frame(5435,STATUS_SUCCESS);
+            assert(bus.logged_frame && bus.fast_frame);
+            set_words(illegal[index]);
+            transfer_frame(5435,STATUS_DEVICE_PROTOCOL_ERROR);
+            transfer_frame(5138,STATUS_BUFFER_TOO_SMALL);
+            assert(!bus.fast_frame && bus.stats.lengths[0]==2 && bus.stats.short_mismatch==1);
+            assert(!bus.stats.bad_headers && !bus.stats.drops);
+        }
+        for(ULONG words=0x4bf;words<=0x509;words+=0x4a) {
+            prepare_frame(variant);
+            touch_frame(words,0);
+            transfer_frame(5435,STATUS_SUCCESS);
+            assert(!bus.stats.bad[0]);
+            frame[5434]^=1;
+            transfer_frame(5435,STATUS_SUCCESS);
+            assert(!bus.stats.bad[0]);
+            frame[277+4*words]^=1;
+            transfer_frame(5435,STATUS_SUCCESS);
+            assert(bus.stats.bad[0]==1);
+            touch_frame(words,0);
+            transfer_frame(5138,words==0x4bf ? STATUS_SUCCESS : STATUS_BUFFER_TOO_SMALL);
+            frame[314]=0x1d;
+            transfer_frame(5138,STATUS_BUFFER_TOO_SMALL);
+            transfer_frame(5435,STATUS_SUCCESS);
+            assert(bus.fast_frame && !bus.bad_headers && !bus.stats.early_rejects);
+        }
+    }
+    puts("PASS wire LE32 lengths, first frame, 0x4bf/0x509 checksum ends, 0x1d and short-read isolation");
+}
+static void check_bounded_recovery(void) {
+    for(ULONG variant=0;variant<2;++variant) {
+        for(ULONG ordered=0;ordered<2;++ordered) {
+            prepare_frame(variant);
+            bus.use_ordered=ordered;
+            bus.probing=ordered ? 0 : GPIO_PROBE_LIMIT;
+            frame[258]=0;
+            transfer_frame(5435,STATUS_DEVICE_PROTOCOL_ERROR);
+            assert(!bus.use_ordered && bus.fast_frame && bus.stats.headers[ordered]==1);
+            transfer_frame(5435,STATUS_DEVICE_PROTOCOL_ERROR);
+            assert(!bus.fast_frame && !bus.probing && bus.stats.bad_headers==2);
+            assert(!bus.use_ordered && bus.trial_frames==2*GPIO_TRIAL_PAIRS);
+            for(ULONG scenario=0;scenario<5;++scenario) {
+                touch_frame(0x4bf,0xe95);
+                for(ULONG index=0;index<7;++index) transfer_frame(5138,STATUS_SUCCESS);
+                assert(!bus.fast_frame && bus.slow_run==7);
+                if(scenario==0) frame[259]=0;
+                if(scenario==1) frame[314]=0x1d;
+                if(scenario==2) frame[5121]=0xff;
+                if(scenario==3) set_words(0);
+                if(scenario==4) frame[314]=0;
+                transfer_frame(5435,scenario==0 || scenario==3 ? STATUS_DEVICE_PROTOCOL_ERROR : STATUS_SUCCESS);
+                assert(!bus.fast_frame && !bus.slow_run && !bus.fast_restored);
+            }
+            touch_frame(0x509,0xe95);
+            for(ULONG index=0;index<8;++index) transfer_frame(5435,STATUS_SUCCESS);
+            assert(bus.fast_frame && bus.fast_restored && !bus.use_ordered && !bus.bad_headers);
+            assert(!bus.last_short_us && !bus.stats.samples && !bus.window_frames);
+            transfer_frame(5435,STATUS_SUCCESS);
+            assert(bus.window_frames==1 && !bus.use_ordered);
+            frame[258]=0;
+            transfer_frame(5435,STATUS_DEVICE_PROTOCOL_ERROR);
+            transfer_frame(5435,STATUS_DEVICE_PROTOCOL_ERROR);
+            assert(!bus.fast_frame && bus.stats.bad_headers==4 && bus.stats.headers[2]==1);
+            touch_frame(0x4bf,0xe95);
+            for(ULONG index=0;index<64;++index) transfer_frame(5435,STATUS_SUCCESS);
+            assert(!bus.fast_frame && !bus.use_ordered && !bus.slow_run);
+        }
+    }
+    puts("PASS ordered/barrier bad headers, 7+interruption, 8 consecutive fingers, one restore per D0, both variants");
+}
+static void check_early_recovery(void) {
+    for(ULONG scenario=0;scenario<10;++scenario) {
+        prepare_frame(TRUE);
+        bus.use_ordered=scenario&1;
+        bus.last_short_us=40500;
+        bus.stats.early_saved_bytes=MAXULONG-100;
+        frame[258]=0;
+        transfer_frame(5138,STATUS_DEVICE_DATA_ERROR);
+        assert(bus.early_pending && !bus.early_start && bus.publish && !bus.failed);
+        assert(bus.stats.early_rejects==1 && bus.stats.early_saved_bytes==MAXULONG);
+        assert(bus.stats.headers[scenario&1]==1 && bus.stats.bad_headers==1 && !bus.use_ordered);
+        assert(!bus.last_short_us && !bus.stats.early_recovery_us && !bus.window_frames);
+        bus.publish=FALSE;
+        frame[258]=0xa5;
+        ULONG length=5435;
+        NTSTATUS expected=STATUS_SUCCESS;
+        switch(scenario) {
+        case 0: break;
+        case 1: frame[314]=0x1d; break;
+        case 2: frame[5121]=0xff; break;
+        case 3: set_words(0x104bf); expected=STATUS_DEVICE_PROTOCOL_ERROR; break;
+        case 4: frame[259]=0; expected=STATUS_DEVICE_PROTOCOL_ERROR; break;
+        case 5: length=5138; break;
+        case 6: length=4; break;
+        case 7: timeout_block=85; expected=STATUS_IO_TIMEOUT; break;
+        case 8: touch_frame(0x509,0xe95); break;
+        case 9: length=5138; frame[314]=0x1d; expected=STATUS_BUFFER_TOO_SMALL; break;
+        }
+        transfer_frame(length,expected);
+        assert(bus.publish && !bus.early_pending && !bus.early_start);
+        if(scenario==0 || scenario==8) {
+            assert(!bus.stats.early_failures && bus.stats.early_recovery_us==45000);
+        } else {
+            assert(bus.stats.early_failures==1 && !bus.stats.early_recovery_us && !bus.last_short_us);
+            if(!bus.failed && bus.fast_frame) {
+                touch_frame(0x4bf,0xe95);
+                transfer_frame(5138,STATUS_SUCCESS);
+                frame[258]=0;
+                transfer_frame(5138,STATUS_DEVICE_DATA_ERROR);
+                assert(bus.stats.early_rejects==1 && position==5138*8);
+            }
+        }
+    }
+    prepare_frame(FALSE);
+    transfer_frame(5138,STATUS_SUCCESS);
+    frame[258]=0;
+    transfer_frame(5138,STATUS_DEVICE_DATA_ERROR);
+    assert(!bus.stats.early_rejects && position==5138*8);
+    puts("PASS 320-byte stop, zero timestamp, saturated savings, failed recovery isolation, publication and rollback");
+}
+static void check_tail_timeout(void) {
+    const ULONG lengths[]={1,3,63,64,65,4097,5138,5435};
+    for(ULONG variant=0;variant<2;++variant) {
+        for(ULONG index=0;index<sizeof(lengths)/sizeof(lengths[0]);++index) {
+            prepare_frame(variant);
+            bus.fast_frame=FALSE;
+            timeout_block=(lengths[index]+63)/64;
+            transfer_frame(lengths[index],STATUS_IO_TIMEOUT);
+            assert(bus.failed && blocks==timeout_block && !bus.slow_run);
+            prepare_frame(variant);
+            position=blocks=0;
+            writing=1;
+            wire=lengths[index];
+            timeout_block=(wire+63)/64;
+            memcpy(bus.buffer,frame,wire);
+            assert(gpio_exchange(&bus,wire,FALSE)==STATUS_IO_TIMEOUT);
+            assert(position==8*wire && blocks==timeout_block && bus.failed);
+            assert(!phase && !pins[2049] && pins[3073]==2 && !pins[1025]);
+        }
+    }
+    puts("PASS slow read and write deadline at final byte, aligned and partial blocks, CS/SCK/MOSI idle");
+}
 int main(void) {
+    setbuf(stdout,NULL);
+    check_wire_formats();
+    check_bounded_recovery();
+    check_early_recovery();
+    check_tail_timeout();
     check_guards(TOUCH_READ_BYTES);
     check_guards(TOUCH_SHORT_BYTES);
     check_lengths();

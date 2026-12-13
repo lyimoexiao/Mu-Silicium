@@ -18,7 +18,7 @@
 #define MU_PE_WIM_PATH    L"\\sources\\boot.wim"
 #define MU_PE_MARKER      L"\\muyu-diag.tag"
 
-STATIC CHAR16 mPendingLog[2048];
+STATIC CHAR16 mPendingLog[4096];
 STATIC UINTN  mPendingLength;
 
 STATIC

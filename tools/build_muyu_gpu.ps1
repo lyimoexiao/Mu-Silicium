@@ -466,9 +466,15 @@ Get-FileHash "$output\Adreno735.sys"
 
 if ($Zig) {
     $probe = "$PSScriptRoot\..\Resources\Drivers\muyu-gpu\check.c"
-    & $Zig cc -target aarch64-windows-gnu -O2 -s -Wall -Werror $probe -luser32 -lcfgmgr32 -ladvapi32 -o "$output\muyu-gpu.exe"
+    $shaders = (New-Item -ItemType Directory -Force "$output\source\shaders").FullName
+    foreach ($stage in 'vs','ps') {
+        & "$Sdk\bin\$version\x64\fxc.exe" /nologo /WX /Ges /O3 /T "${stage}_5_0" /E $stage `
+            /Vn "triangle_$stage" /Fh "$shaders\triangle_$stage.h" "$PSScriptRoot\..\Resources\Drivers\muyu-gpu\triangle.hlsl"
+        if ($LASTEXITCODE) { throw "GPU diagnostic shader compilation failed for $stage" }
+    }
+    & $Zig cc -target aarch64-windows-gnu -O2 -s -Wall -Werror "-I$shaders" $probe -luser32 -lgdi32 -lcfgmgr32 -ladvapi32 -o "$output\muyu-gpu.exe"
     if ($LASTEXITCODE) { throw 'GPU diagnostic build failed' }
-    & $Zig cc -target x86_64-windows-gnu -O2 -s -Wall -Werror -DMUYU_HOST_CONTROL $probe -luser32 -o "$output\control.exe"
+    & $Zig cc -target x86_64-windows-gnu -O2 -s -Wall -Werror -DMUYU_HOST_CONTROL "-I$shaders" $probe -luser32 -o "$output\control.exe"
     if ($LASTEXITCODE) { throw 'GPU software control build failed' }
     & "$output\control.exe"
     if ($LASTEXITCODE) { throw 'GPU software control failed' }

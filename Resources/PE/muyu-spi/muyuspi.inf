@@ -3,7 +3,7 @@ Signature = "$WINDOWS NT$"
 Class = System
 ClassGuid = {4D36E97D-E325-11CE-BFC1-08002BE10318}
 Provider = %Provider%
-DriverVer = 12/13/2026,1.0.0.13
+DriverVer = 12/13/2026,1.0.0.15
 CatalogFile = muyuspi.cat
 PnpLockdown = 1
 
@@ -45,6 +45,7 @@ HKR,Parameters,Stage,0x00010001,0
 HKR,Parameters,Load,0x00010001,0
 HKR,Parameters,AllowSeDma,0x00010001,0
 HKR,Parameters,AllowGpioSpi,0x00010001,1
+HKR,Parameters,AllowGpioV14,0x00010001,1
 
 [Spi.NT.Wdf]
 KmdfService = muyuspi, Framework

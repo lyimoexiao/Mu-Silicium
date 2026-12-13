@@ -30,7 +30,7 @@ for %%F in (%FILES%) do (
     exit /b 2
   )
 )
-set "SESSION=THP17 Adreno 735 render-only %DATE% %TIME%"
+set "SESSION=THP18 Adreno 735 render-only %DATE% %TIME%"
 echo ===== %SESSION% =====>>"%LOG%" || exit /b 2
 echo Before driver load>>"%LOG%"
 "%KIT%\muyu-gpu.exe" --panel >>"%LOG%" 2>&1
@@ -46,13 +46,17 @@ for %%F in (%FILES%) do (
   )
 )
 echo Testing Adreno 735 render-only. Results will be saved to %LOG%
+echo Look for a red, green and blue triangle on black for three seconds.
 "%KIT%\muyu-gpu.exe" --session >>"%LOG%" 2>&1
 set "RESULT=!errorlevel!"
-if "!RESULT!"=="0" echo Adreno 735 D3D11 passed. Microsoft Basic Display retained native mode.
+if "!RESULT!"=="0" echo Adreno 735 D3D11 clear and draw passed. Microsoft Basic Display retained native mode.
 if "!RESULT!"=="5" echo Display lost during the test. Native mode detected again after recovery.
 if "!RESULT!"=="6" echo The graphics devices did not both start. See the PnP status in %LOG%
 if "!RESULT!"=="7" echo Display recovery unconfirmed. Restart PE.
 if "!RESULT!"=="8" echo Driver install timed out. Restart PE.
+if "!RESULT!"=="9" echo Driver setup failed. See %LOG%
+if "!RESULT!"=="10" echo D3D11 rendering failed. See %LOG%
+if "!RESULT!"=="11" echo D3D11 readback passed but the GDI preview failed. See %LOG%
 for %%F in (adreno735 adreno735_prev adreno735_crash) do if exist "%SystemRoot%\Temp\%%F.log" (
   >>"%DEST%\muyu-%%F.log" echo ===== %SESSION% =====
   type "%SystemRoot%\Temp\%%F.log" >>"%DEST%\muyu-%%F.log"

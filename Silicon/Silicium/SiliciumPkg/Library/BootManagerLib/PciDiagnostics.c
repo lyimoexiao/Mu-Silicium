@@ -1,8 +1,10 @@
 #include <PiDxe.h>
+#include <Library/BaseLib.h>
 #include <Library/DevicePathLib.h>
 #include <Library/DxeServicesTableLib.h>
 #include <Library/MemoryAllocationLib.h>
 #include <Library/MuBootLog.h>
+#include <Library/PcdLib.h>
 #include <Library/PrintLib.h>
 #include <Library/UefiBootServicesTableLib.h>
 #include <Protocol/AcpiSystemDescriptionTable.h>
@@ -12,6 +14,7 @@
 #include <Protocol/Usb2HostController.h>
 
 #include "BootManager.h"
+#include "MuyuRc0.h"
 
 STATIC EFI_GUID mClockGuid = { 0x241afae6, 0x885f, 0x4f6c, { 0xa7, 0xea, 0xc2, 0x8e, 0xab, 0x79, 0xc3, 0xe5 } };
 STATIC EFI_GUID mCmdDbGuid = { 0x1c34f691, 0xd33d, 0x4e14, { 0xb8, 0xf8, 0x32, 0xc6, 0xc0, 0x29, 0xe9, 0x5b } };
@@ -34,6 +37,9 @@ CountProtocol (
 
   Status = gBS->LocateHandleBuffer (ByProtocol, Protocol, NULL, &Count, &Handles);
   if (Status != EFI_SUCCESS) {
+    if (!EFI_ERROR (Status) && (Handles != NULL)) {
+      FreePool (Handles);
+    }
     return (Status == EFI_NOT_FOUND) ? 0 : -1;
   }
   if (Handles == NULL) {
@@ -132,6 +138,107 @@ LogPciPaths (
   FreePool (Handles);
 }
 
+typedef struct {
+  INT32   FirstType;
+  INT32   FirstOwned;
+  UINT64  FirstIssue;
+  BOOLEAN Mmio;
+  BOOLEAN Uc;
+  BOOLEAN Owned;
+  BOOLEAN Missing;
+  BOOLEAN Conflict;
+  BOOLEAN Unknown;
+} RC0_WINDOW;
+
+STATIC
+RC0_WINDOW
+CheckRc0Window (
+  IN UINT64 Base,
+  IN UINT64 Length
+  )
+{
+  EFI_GCD_MEMORY_SPACE_DESCRIPTOR Space;
+  RC0_WINDOW                      Window = { 0 };
+  UINT64                          Address = Base;
+  UINT64                          Remaining = Length;
+
+  Window.FirstType = -1;
+  Window.FirstOwned = -1;
+  Window.Uc = TRUE;
+  if ((Length == 0) || (Length - 1 > MAX_UINT64 - Base) ||
+      (((Base | Length) & EFI_PAGE_MASK) != 0) || (gDS == NULL) ||
+      (gDS->GetMemorySpaceDescriptor == NULL)) {
+    Window.Unknown = TRUE;
+    Window.FirstIssue = Base;
+  }
+  while (!Window.Unknown && (Remaining != 0)) {
+    UINT64  Covered;
+    BOOLEAN HasOwner;
+
+    if ((gDS->GetMemorySpaceDescriptor (Address, &Space) != EFI_SUCCESS) ||
+        ((UINT32)Space.GcdMemoryType >= EfiGcdMemoryTypeMaximum) ||
+        (Space.BaseAddress > Address) || (Space.Length == 0) ||
+        (Space.Length - 1 > MAX_UINT64 - Space.BaseAddress) ||
+        (Address - Space.BaseAddress >= Space.Length) ||
+        (((Space.BaseAddress | Space.Length) & EFI_PAGE_MASK) != 0) ||
+        ((Address != Base) && (Space.BaseAddress != Address))) {
+      Window.Unknown = TRUE;
+      if (Window.FirstIssue == 0) {
+        Window.FirstIssue = Address;
+      }
+      break;
+    }
+    HasOwner = (Space.ImageHandle != NULL) || (Space.DeviceHandle != NULL);
+    if (Address == Base) {
+      Window.FirstType = (INT32)Space.GcdMemoryType;
+      Window.FirstOwned = HasOwner;
+    }
+    if (HasOwner) {
+      Window.Owned = TRUE;
+    }
+    if (Space.GcdMemoryType == EfiGcdMemoryTypeNonExistent) {
+      Window.Missing = TRUE;
+    } else if (Space.GcdMemoryType != EfiGcdMemoryTypeMemoryMappedIo) {
+      Window.Conflict = TRUE;
+    }
+    if (((Space.Capabilities & EFI_MEMORY_UC) == 0) ||
+        ((Space.Attributes & (EFI_CACHE_ATTRIBUTE_MASK | EFI_MEMORY_RP)) != EFI_MEMORY_UC)) {
+      Window.Uc = FALSE;
+    }
+    if ((Window.FirstIssue == 0) && (Window.Missing || Window.Conflict || Window.Owned || !Window.Uc)) {
+      Window.FirstIssue = Address;
+    }
+    Covered = MIN (Remaining, Space.Length - (Address - Space.BaseAddress));
+    Remaining -= Covered;
+    if (Remaining != 0) {
+      Address += Covered;
+    }
+  }
+  Window.Mmio = !Window.Unknown && !Window.Missing && !Window.Conflict;
+  Window.Uc = Window.Mmio && Window.Uc;
+  return Window;
+}
+
+STATIC
+VOID
+LogRc0Window (
+  IN CONST CHAR16 *Name,
+  IN UINT32       Base,
+  IN UINT32       Length
+  )
+{
+  RC0_WINDOW Window = CheckRc0Window (Base, Length);
+  CHAR16     Message[144];
+
+  UnicodeSPrint (
+    Message, sizeof (Message),
+    L"PCI RC0 %s MMIO=%u UC=%u Owned=%u Missing=%u Conflict=%u Unknown=%u FirstIssue=%x Valid=%u",
+    Name, Window.Mmio, Window.Uc, Window.Owned, Window.Missing, Window.Conflict,
+    Window.Unknown, (UINT32)Window.FirstIssue, Window.Uc && !Window.Owned
+    );
+  MuBootLogWrite (Message);
+}
+
 STATIC
 VOID
 LogRc0Resources (
@@ -146,7 +253,6 @@ LogRc0Resources (
     { 0x60001000, 0x1000 }, { 0x60100000, 0x100000 }, { 0x01D07000, 0x4000 },
     { 0x01D01000, 0x6000 }, { 0x01D00000, 0x1000 }
   };
-  EFI_GCD_MEMORY_SPACE_DESCRIPTOR Space;
   CHAR16                          Message[192];
   UINTN                           Used;
   UINT32                          Mapped = 0;
@@ -160,55 +266,24 @@ LogRc0Resources (
   }
   Used = UnicodeSPrint (Message, sizeof (Message), L"PCI GCD Type/Owned");
   for (UINTN Index = 0; Index < ARRAY_SIZE (Ranges); Index++) {
-    UINT64 Address = Ranges[Index].Base;
-    UINT64 Remaining = Ranges[Index].Length;
-    UINT32 Bit = 1U << Index;
-    INT32  FirstType = -1;
-    INT32  FirstOwned = -1;
-    BOOLEAN AllMmio = TRUE;
-    BOOLEAN AllUc = TRUE;
+    RC0_WINDOW Window = CheckRc0Window (Ranges[Index].Base, Ranges[Index].Length);
+    UINT32     Bit = 1U << Index;
 
-    while (Remaining != 0) {
-      UINT64  Covered;
-      BOOLEAN HasOwner;
-
-      if ((gDS->GetMemorySpaceDescriptor (Address, &Space) != EFI_SUCCESS) ||
-          ((UINT32)Space.GcdMemoryType >= EfiGcdMemoryTypeMaximum) ||
-          (Space.BaseAddress > Address) || (Space.Length == 0) ||
-          (Space.Length - 1 > MAX_UINT64 - Space.BaseAddress) ||
-          (Address - Space.BaseAddress >= Space.Length) ||
-          (((Space.BaseAddress | Space.Length) & EFI_PAGE_MASK) != 0)) {
-        Unknown |= Bit;
-        break;
-      }
-      HasOwner = (Space.ImageHandle != NULL) || (Space.DeviceHandle != NULL);
-      if (Address == Ranges[Index].Base) {
-        FirstType = (INT32)Space.GcdMemoryType;
-        FirstOwned = HasOwner;
-      }
-      if (HasOwner) {
-        Owned |= Bit;
-      }
-      if (Space.GcdMemoryType != EfiGcdMemoryTypeMemoryMappedIo) {
-        AllMmio = FALSE;
-      }
-      if (((Space.Capabilities & EFI_MEMORY_UC) == 0) ||
-          ((Space.Attributes & (EFI_CACHE_ATTRIBUTE_MASK | EFI_MEMORY_RP)) != EFI_MEMORY_UC)) {
-        AllUc = FALSE;
-      }
-      Covered = MIN (Remaining, Space.Length - (Address - Space.BaseAddress));
-      Address += Covered;
-      Remaining -= Covered;
+    if (Window.Owned) {
+      Owned |= Bit;
     }
-    if ((Remaining == 0) && AllMmio) {
+    if (Window.Unknown) {
+      Unknown |= Bit;
+    }
+    if (Window.Mmio) {
       Mapped |= Bit;
-      if (AllUc) {
-        Uncached |= Bit;
-      }
+    }
+    if (Window.Uc) {
+      Uncached |= Bit;
     }
     Used += UnicodeSPrint (
               Message + Used, sizeof (Message) - Used * sizeof (CHAR16), L" %x=%d/%d",
-              Ranges[Index].Base, FirstType, FirstOwned
+              Ranges[Index].Base, Window.FirstType, Window.FirstOwned
               );
   }
   MuBootLogWrite (Message);
@@ -227,6 +302,9 @@ LogPciDiagnostics (
   EFI_HANDLE *Roots = NULL;
   EFI_HANDLE *Devices = NULL;
   INT32      RootCount;
+  INT32      HostCount;
+  INT32      EnumCount;
+  INT32      CmdDbCount;
   INT32      DeviceCount;
   UINT32     Mcfg;
   UINT32     Iort;
@@ -234,23 +312,33 @@ LogPciDiagnostics (
   CHAR16     Message[192];
 
   RootCount = CountProtocol (&gEfiPciRootBridgeIoProtocolGuid, &Roots);
+  HostCount = CountProtocol (&gEfiPciHostBridgeResourceAllocationProtocolGuid, NULL);
+  EnumCount = CountProtocol (&gEfiPciEnumerationCompleteProtocolGuid, NULL);
   DeviceCount = CountProtocol (&gEfiPciIoProtocolGuid, &Devices);
   Status = ReadTableLengths (&Mcfg, &Iort);
   UnicodeSPrint (
     Message, sizeof (Message), L"PCI %s Root=%d Host=%d Enum=%d Io=%d Clock=%d ACPI=%r MCFG=%u IORT=%u",
-    Phase, RootCount, CountProtocol (&gEfiPciHostBridgeResourceAllocationProtocolGuid, NULL),
-    CountProtocol (&gEfiPciEnumerationCompleteProtocolGuid, NULL), DeviceCount,
+    Phase, RootCount, HostCount, EnumCount, DeviceCount,
     CountProtocol (&mClockGuid, NULL), Status, Mcfg, Iort
     );
   MuBootLogWrite (Message);
   LogPciPaths (Roots, RootCount, TRUE);
   LogPciPaths (Devices, DeviceCount, FALSE);
+  CmdDbCount = CountProtocol (&mCmdDbGuid, NULL);
   UnicodeSPrint (
     Message, sizeof (Message), L"PCI RC0 %s CmdDb=%d Rpmh=%d Npa=%d Icb=%d Hwio=%d Rsc=%d",
-    Phase, CountProtocol (&mCmdDbGuid, NULL), CountProtocol (&mRpmhGuid, NULL),
+    Phase, CmdDbCount, CountProtocol (&mRpmhGuid, NULL),
     CountProtocol (&mNpaGuid, NULL), CountProtocol (&mIcbGuid, NULL),
     CountProtocol (&mHwioGuid, NULL), CountProtocol (&mRscGuid, NULL)
     );
   MuBootLogWrite (Message);
   LogRc0Resources ();
+  if (FixedPcdGetBool (PcdMuyuRadioDiagnostics)) {
+    LogRc0Window (L"AHB", 0x01C00000, 0x8000);
+    LogRc0Window (L"AXI", 0x60000000, 0x02000000);
+    if ((RootCount == 0) && (HostCount == 0) && (EnumCount == 0) &&
+        (CmdDbCount == 1) && (StrCmp (Phase, L"Menu") == 0)) {
+      MuyuRc0Discover (&mCmdDbGuid);
+    }
+  }
 }

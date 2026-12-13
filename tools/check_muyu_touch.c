@@ -15,6 +15,55 @@ static void sample(int column, int row, unsigned level)
     raw[offset + 1] = (unsigned char)(level >> 8);
 }
 
+static void set_header(unsigned words, unsigned char subtype)
+{
+    raw[256] = 0xa5;
+    raw[257] = 0x61;
+    raw[268] = raw[269] = 255;
+    for (unsigned index = 0; index < 4; ++index) {
+        raw[264 + index] = (unsigned char)(words >> (index * 8));
+        raw[272 + index] = (unsigned char)~raw[264 + index];
+    }
+    raw[312] = subtype;
+}
+
+static void check_headers(void)
+{
+    const unsigned invalid[] = {0, 1, 0x4be, 0x4c0, 0x508, 0x50a, 0x104bf, 0x1000509, 0x400004bf, 0xffffffffU};
+    assert(!MuyuValidHeader(NULL, MUYU_FRAME_BYTES));
+    sample(59, 19, 11000);
+    for (unsigned index = 0; index < sizeof(invalid) / sizeof(invalid[0]); ++index) {
+        set_header(invalid[index], 3);
+        assert(!MuyuValidHeader(raw, MUYU_FRAME_BYTES) && !MuyuValidHeader(raw, MUYU_SHORT_BYTES));
+        assert(!MuyuDecode(&matrix, raw, MUYU_FRAME_BYTES) && !matrix.slots[0].active);
+    }
+    for (unsigned format = 0; format < 2; ++format) {
+        unsigned words = format ? 0x509U : 0x4bfU;
+        set_header(words, 3);
+        for (unsigned length = 0; length <= MUYU_FRAME_BYTES + 1; ++length)
+            assert(MuyuValidHeader(raw, length) ==
+                (length == MUYU_FRAME_BYTES || (!format && length == MUYU_SHORT_BYTES)));
+        assert(!MuyuValidHeader(raw, 0xffffffffU));
+        assert(MuyuDecode(&matrix, raw, MUYU_FRAME_BYTES) && matrix.slots[0].active);
+        if (!format)
+            assert(MuyuDecode(&matrix, raw, MUYU_SHORT_BYTES));
+        MUYU_MATRIX prior = matrix;
+        set_header(0, 3);
+        assert(!MuyuDecode(&matrix, raw, MUYU_FRAME_BYTES));
+        set_header(words, 0x1d);
+        assert(MuyuValidHeader(raw, MUYU_FRAME_BYTES) && !MuyuValidHeader(raw, MUYU_SHORT_BYTES));
+        assert(!MuyuDecode(&matrix, raw, MUYU_FRAME_BYTES));
+        assert(!memcmp(&matrix, &prior, sizeof(matrix)));
+        set_header(words, 3);
+        raw[274] ^= 1;
+        assert(!MuyuValidHeader(raw, MUYU_FRAME_BYTES));
+    }
+    sample(59, 19, 10000);
+    set_header(0x4bf, 3);
+    memset(&matrix, 0, sizeof(matrix));
+    puts("PASS THP18.1 length whitelist, physical bounds, valid full/short and pen isolation");
+}
+
 static void poll_point(int column, int row, unsigned level, unsigned elapsed, unsigned dropped)
 {
     if (column >= 0)
@@ -134,6 +183,7 @@ static void check_isolation(void)
 
 int main(void)
 {
+    check_headers();
     check_isolation();
     check_first_gap(906, 428, 92323, 1);
     check_first_gap(-4, -1002, 92323, 1);

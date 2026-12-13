@@ -583,7 +583,7 @@ static void collect_diagnostics(void)
     BOOL test = GetFileAttributesW(L"X:\\Windows\\System32\\muyu-touch-test") != INVALID_FILE_ATTRIBUTES;
     if (fifo_test()) {
         swprintf(diagnostics, _countof(diagnostics),
-            L"THP17 %ls Touch=%ls %lu Active=%lums Max=%lums Gap=%lu Swap=%lu Forced=%lu Bad=%lu HIDerr=%lu Ports=%ls DPI=%u FAT32=%ls",
+            L"THP18 %ls Touch=%ls %lu Active=%lums Max=%lums Gap=%lu Swap=%lu Forced=%lu Bad=%lu HIDerr=%lu Ports=%ls DPI=%u FAT32=%ls",
             spi_value(L"GpioSpi") ? L"GPIO SPI" : spi_value(L"DmaBlocked") ? L"DMA off" :
                 (spi_value(L"Mode") & 1) ? L"DMA" : spi,
             touch, touch_value(L"Stage"), (touch_value(L"ActiveUs") + 500) / 1000,
@@ -680,7 +680,8 @@ static void append_spi_info(void)
         L"OrderedFrames", L"OrderedHeaders", L"OrderedLengths", L"OrderedBad",
         L"SlowFrames", L"SlowHeaders", L"SlowLengths", L"SlowBad",
         L"FirstBadFrame", L"FirstBadMode", L"FirstBadUs", L"FirstBadBlockUs",
-        L"Bad4BF", L"Bad509", L"SlowBlocks", L"BadSlowBlock"
+        L"Bad4BF", L"Bad509", L"SlowBlocks", L"BadSlowBlock", L"GpioVariant",
+        L"EarlyRejects", L"EarlySavedBytes", L"EarlySavedUs", L"EarlyRecoveryUs", L"EarlyFailures"
     };
     size_t used = wcslen(report);
     for (size_t index = 0; index < _countof(fields); ++index) {
@@ -832,6 +833,7 @@ static BOOL collect(BOOL include_details)
                 L"GpioSpi=%lu GpioBefore=%08lX GpioIdle=%04lX ProbeBytes=%08lX FrameUs=%lu\r\n"
                 L"FastFrameUs=%lu Polls=%lu ActiveUs=%lu BadFrames=%lu WeakFrames=%lu Bridged=%lu ReportErrors=%lu\r\n"
                 L"ShortActive=%lu ShortReads=%lu ShortFallbacks=%lu LastShortStatus=%08lX LastFrameBytes=%lu\r\n"
+                L"FastRecoveries=%lu ActiveBadFrames=%lu MaxBadGapUs=%lu MaxServiceUs=%lu\r\n"
                 L"MaxActiveUs=%lu FastMatches=%lu IdChanges=%lu LastChangeUs=%lu LastChangeDistance2=%lu "
                 L"EmptyLifts=%lu ForcedLifts=%lu PenFrames=%lu\r\n"
                 L"GapMatches=%lu OnsetRecoveries=%lu LastChangeFlags=0x%lX LastChangeStep2=%lu\r\n"
@@ -850,6 +852,8 @@ static BOOL collect(BOOL include_details)
                 touch_value(L"ReportErrors"),
                 touch_value(L"ShortActive"), touch_value(L"ShortReads"), touch_value(L"ShortFallbacks"),
                 touch_value(L"LastShortStatus"), touch_value(L"LastFrameBytes"),
+                touch_value(L"FastRecoveries"), touch_value(L"ActiveBadFrames"),
+                touch_value(L"MaxBadGapUs"), touch_value(L"MaxServiceUs"),
                 touch_value(L"MaxActiveUs"), touch_value(L"FastMatches"), touch_value(L"IdChanges"),
                 touch_value(L"LastChangeUs"), touch_value(L"LastChangeDistance2"),
                 touch_value(L"EmptyLifts"), touch_value(L"ForcedLifts"), touch_value(L"PenFrames"),
@@ -903,7 +907,7 @@ static void finish_calibration(HWND window)
         used += length;
     }
     swprintf(report + used, _countof(report) - used,
-        L"THP17 CalCount=%lu Fit=%d Saved=%d Version=%d Q16=%d,%d,%d,%d,%d,%d\r\n",
+        L"THP18 CalCount=%lu Fit=%d Saved=%d Version=%d Q16=%d,%d,%d,%d,%d,%d\r\n",
         sample_count, valid, saved, mapping.version, mapping.horizontal[0], mapping.horizontal[1],
         mapping.horizontal[2], mapping.vertical[0], mapping.vertical[1], mapping.vertical[2]);
     save_snapshot();
@@ -1004,7 +1008,7 @@ static void start_calibration(HWND owner)
     type.lpszClassName = L"MuyuCalibration";
     if (!RegisterClassW(&type))
         return;
-    HWND window = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, type.lpszClassName, L"muyu THP17",
+    HWND window = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, type.lpszClassName, L"muyu THP18",
         WS_POPUP | WS_VISIBLE, 0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN),
         owner, NULL, type.hInstance, NULL);
     if (window)

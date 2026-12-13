@@ -25,7 +25,7 @@ set "TSENS=%SVC%\uke_tsens\Parameters\Diag"
 set "HALL=%SVC%\uke_hall\Parameters"
 set "RESULT=0"
 echo Sensor diagnostics %MODE% - %LOG%
->>"%LOG%" echo ===== muyu THP17 %MODE% %DATE% %TIME% =====
+>>"%LOG%" echo ===== muyu THP18 %MODE% %DATE% %TIME% =====
 if /i "%DEST%"=="X:" echo No marked PE USB volume. Logs on X: disappear at shutdown.
 call :snapshot before
 if /i "%MODE%"=="status" goto finish

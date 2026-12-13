@@ -25,6 +25,7 @@
 #include <Library/MuBootLog.h>
 #include <Library/PrintLib.h>
 #include <Library/IoLib.h>
+#include <Library/TimerLib.h>
 
 #include <Protocol/SimpleFileSystem.h>
 #include <Protocol/DriverBinding.h>
@@ -84,18 +85,19 @@ STATIC UINT32   mUsbSamples[4];
 
 STATIC
 UINT32
-ReadSpmiByte (
+ReadSpmiBytes (
   IN UINTN  Observer,
-  IN UINT8  Offset
+  IN UINT8  Offset,
+  IN BOOLEAN Pair
   )
 {
   UINT32 Status;
 
-  MmioWrite32 (Observer, BIT27 | ((UINT32)Offset << 4));
+  MmioWrite32 (Observer, BIT27 | ((UINT32)Offset << 4) | (Pair ? BIT0 : 0));
   for (UINTN Attempt = 0; Attempt < 100; Attempt++) {
     Status = MmioRead32 (Observer + 8);
     if ((Status & 0x0F) != 0) {
-      return ((Status & 0x0F) == BIT0) ? MmioRead32 (Observer + 0x18) & 0xFF : MAX_UINT32;
+      return ((Status & 0x0F) == BIT0) ? MmioRead32 (Observer + 0x18) & (Pair ? 0xFFFF : 0xFF) : MAX_UINT32;
     }
     gBS->Stall (1);
   }
@@ -146,7 +148,7 @@ LogUsbPmic (
       Owner    = MmioRead32 (Base + 0x2D000 + Apid * 4) & 7;
       Observer = Base + 0x40000 + Apid * 0x20;
       for (UINTN Index = 0; Index < ARRAY_SIZE (Values); Index++) {
-        Values[Index] = ReadSpmiByte (Observer, Registers[Block][Index]);
+        Values[Index] = ReadSpmiBytes (Observer, Registers[Block][Index], FALSE);
       }
       UnicodeSPrint (
         Message, sizeof (Message), L"USB PMIC PPID=%x APID=%u Owner=%u Reg=%02x,%02x,%02x,%02x",
@@ -317,6 +319,159 @@ PrintLastBootStage (
 
 STATIC
 VOID
+LogConsoleMode (
+  IN CONST CHAR16 *Phase
+  )
+{
+  EFI_GRAPHICS_OUTPUT_PROTOCOL          *Gop = NULL;
+  EFI_GRAPHICS_OUTPUT_PROTOCOL_MODE     *Mode;
+  EFI_GRAPHICS_OUTPUT_MODE_INFORMATION  *Info;
+  EFI_STATUS                            Status;
+  CHAR16                                Message[224];
+
+  Status = gBS->HandleProtocol (gST->ConsoleOutHandle, &gEfiGraphicsOutputProtocolGuid, (VOID **)&Gop);
+  if ((Status != EFI_SUCCESS) || (Gop == NULL) || (Gop->Mode == NULL) ||
+      (Gop->Mode->Info == NULL) || (Gop->Mode->SizeOfInfo < sizeof (*Info))) {
+    UnicodeSPrint (Message, sizeof (Message), L"GOP %s unavailable Status=%r", Phase, Status);
+  } else {
+    Mode = Gop->Mode;
+    Info = Mode->Info;
+    UnicodeSPrint (
+      Message, sizeof (Message),
+      L"GOP %s Mode=%u/%u Size=%ux%u PixelsPerLine=%u Format=%u Base=%lx Bytes=%Lu Version=%u Interface=%p Ticks=%Lu",
+      Phase, Mode->Mode, Mode->MaxMode, Info->HorizontalResolution, Info->VerticalResolution,
+      Info->PixelsPerScanLine, Info->PixelFormat, Mode->FrameBufferBase, (UINT64)Mode->FrameBufferSize,
+      Info->Version, Gop, GetPerformanceCounter ()
+      );
+    if (Info->PixelFormat == PixelBitMask) {
+      MuBootLogWrite (Message);
+      UnicodeSPrint (
+        Message, sizeof (Message), L"GOP %s Masks=%x/%x/%x/%x", Phase,
+        Info->PixelInformation.RedMask, Info->PixelInformation.GreenMask,
+        Info->PixelInformation.BlueMask, Info->PixelInformation.ReservedMask
+        );
+    }
+  }
+  MuBootLogWrite (Message);
+}
+
+STATIC
+UINT32
+RadioSupplyRead (
+  IN UINTN Base,
+  IN UINT32 Limit,
+  IN UINT32 Apid,
+  IN UINT16 Ppid,
+  IN UINT8 Offset
+  )
+{
+  if ((Apid >= Limit) || ((MmioRead32 (Base + 4) & 0x7FF) != Limit) ||
+      (((MmioRead32 (Base + 0x2000 + Apid * 4) >> 8) & 0xFFF) != Ppid)) {
+    return MAX_UINT32;
+  }
+  return ReadSpmiBytes (Base + 0x40000 + Apid * 0x20, Offset, Offset != 8);
+}
+
+STATIC
+UINT32
+RadioSupplySetting (
+  IN UINTN Base,
+  IN UINT32 Limit,
+  IN UINT32 Apid,
+  IN UINT16 Ppid,
+  OUT UINT32 *Identity,
+  OUT UINT32 *Status
+  )
+{
+  UINT32 Type;
+  UINT32 Value;
+  UINT32 Sample;
+
+  *Identity = RadioSupplyRead (Base, Limit, Apid, Ppid, 4);
+  Type = *Identity & 0xFF;
+  if (((Ppid & 0xFF) >= 0xC1) ? (Type != 4) : ((Type != 0x1C) && (Type != 3) && (Type != 0x22))) {
+    return MAX_UINT32;
+  }
+  *Status = RadioSupplyRead (Base, Limit, Apid, Ppid, 8);
+  if (*Status >= 0xFF) {
+    return MAX_UINT32;
+  }
+  if ((*Status & BIT7) == 0) {
+    return 0;
+  }
+  Value = RadioSupplyRead (Base, Limit, Apid, Ppid, 0x42);
+  if ((Value == 0) || (Value >= 0xFFFF)) {
+    return MAX_UINT32;
+  }
+  for (UINTN Index = 0; Index < 3; Index++) {
+    Sample = RadioSupplyRead (Base, Limit, Apid, Ppid, (Index == 1) ? 0x42 : 8);
+    if ((Index == 1) ? ((Sample == 0) || (Sample >= 0xFFFF)) : (Sample >= 0xFF)) {
+      return MAX_UINT32;
+    }
+    if (Sample != ((Index == 1) ? Value : *Status)) {
+      return MAX_UINT32 - 1;
+    }
+  }
+  return Value;
+}
+
+STATIC
+VOID
+LogRadioSupplies (
+  IN CONST CHAR16 *Phase
+  )
+{
+  STATIC CONST UINT16 Ppids[] = { 0x19B, 0x19E, 0x1A1, 0x4A1, 0x4C4, 0x1C7, 0x1C5, 0x1C3, 0x1C4 };
+  STATIC UINT32 Blocked;
+  CONST UINTN   Base = FixedPcdGet32 (PcdUsbSpmiArbiterBase);
+  UINT32        Apids[ARRAY_SIZE (Ppids)];
+  UINT32        Limit;
+  UINTN         Used = 0;
+  CHAR16        Message[192];
+
+  if ((Base != 0x0C400000) || ((MmioRead32 (Base) >> 28) != 7)) {
+    return;
+  }
+  Limit = MmioRead32 (Base + 4) & 0x7FF;
+  if ((Limit == 0) || (Limit > 896)) {
+    return;
+  }
+  for (UINTN Index = 0; Index < ARRAY_SIZE (Ppids); Index++) {
+    Apids[Index] = Limit;
+  }
+  for (UINT32 Apid = 0; Apid < Limit; Apid++) {
+    UINT32 Ppid = (MmioRead32 (Base + 0x2000 + Apid * 4) >> 8) & 0xFFF;
+    for (UINTN Index = 0; Index < ARRAY_SIZE (Ppids); Index++) {
+      if (Ppid == Ppids[Index]) {
+        Apids[Index] = (Apids[Index] == Limit) ? Apid : MAX_UINT32;
+      }
+    }
+  }
+  for (UINTN Index = 0; Index < ARRAY_SIZE (Ppids); Index++) {
+    UINT32 Identity = MAX_UINT32;
+    UINT32 Status = MAX_UINT32;
+    UINT32 Setting = MAX_UINT32;
+    if ((Index % 3) == 0) {
+      Used = UnicodeSPrint (Message, sizeof (Message), L"Radio %s PMIC", Phase);
+    }
+    if ((Blocked & (1U << Index)) == 0) {
+      Setting = RadioSupplySetting (Base, Limit, Apids[Index], Ppids[Index], &Identity, &Status);
+      if ((Setting == MAX_UINT32) && (Apids[Index] < Limit)) {
+        Blocked |= 1U << Index;
+      }
+    }
+    Used += UnicodeSPrint (
+              Message + Used, sizeof (Message) - Used * sizeof (CHAR16),
+              L" %x=%x/%x/%x/%x", Ppids[Index], Apids[Index], Identity, Status, Setting
+              );
+    if (((Index % 3) == 2) || (Index + 1 == ARRAY_SIZE (Ppids))) {
+      MuBootLogWrite (Message);
+    }
+  }
+}
+
+STATIC
+VOID
 EFIAPI
 LogUsbDevices (
   IN EFI_EVENT Event,
@@ -335,6 +490,7 @@ LogUsbDevices (
   UINTN                        Index;
   CHAR16                       Message[128];
 
+  LogConsoleMode ((Event == NULL) ? L"Menu" : L"Ready");
   if (FixedPcdGetBool (PcdUseUsbTypeCPartner)) {
     MU_USB_PORT_STATUS Port = { 0 };
     EFI_STATUS         ConfigStatus;
@@ -362,6 +518,7 @@ LogUsbDevices (
   }
   if (FixedPcdGetBool (PcdMuyuRadioDiagnostics)) {
     LogRadioDiagnostics ((Event == NULL) ? L"Menu" : L"Ready");
+    LogRadioSupplies ((Event == NULL) ? L"Menu" : L"Ready");
     if (Event != NULL) {
       LogRadioMappings ();
     }

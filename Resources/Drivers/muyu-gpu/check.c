@@ -6,6 +6,8 @@
 #include <stdio.h>
 #include <string.h>
 #include <wchar.h>
+#include "triangle_vs.h"
+#include "triangle_ps.h"
 
 typedef HRESULT (WINAPI *CreateFactory)(REFIID, void **);
 
@@ -231,7 +233,7 @@ static int test_session(void)
         status = 6;
     if (!status && native) {
         status = run_tool(L"X:\\Muyu\\Graphics\\muyu-gpu.exe", L"", 20000, TRUE);
-        if (status && status != 4)
+        if (status && status != 4 && status != 11)
             status = 10;
         native = check_panel();
         gpu = device_state(gpu_id);
@@ -250,14 +252,137 @@ static int test_session(void)
 }
 #endif
 
+enum { SurfaceWidth = 257, SurfaceHeight = 113, TriangleLeft = 32, TriangleTop = 8,
+       TriangleHeight = 96, TriangleWidth = 2 * TriangleHeight };
+
+#ifndef MUYU_HOST_CONTROL
+static DWORD preview_pixels[SurfaceHeight][SurfaceWidth];
+static BOOL preview_painted;
+
+static LRESULT CALLBACK preview_proc(HWND window, UINT message, WPARAM param, LPARAM data)
+{
+    if (message == WM_PAINT) {
+        PAINTSTRUCT paint;
+        RECT area;
+        BITMAPINFO bitmap = {0};
+        bitmap.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+        bitmap.bmiHeader.biWidth = SurfaceWidth;
+        bitmap.bmiHeader.biHeight = -SurfaceHeight;
+        bitmap.bmiHeader.biPlanes = 1;
+        bitmap.bmiHeader.biBitCount = 32;
+        bitmap.bmiHeader.biCompression = BI_RGB;
+        HDC canvas = BeginPaint(window, &paint);
+        if (canvas && GetClientRect(window, &area)) {
+            int lines = StretchDIBits(canvas, 0, 0, area.right, area.bottom, 0, 0,
+                                      SurfaceWidth, SurfaceHeight, preview_pixels,
+                                      &bitmap, DIB_RGB_COLORS, SRCCOPY);
+            preview_painted |= lines > 0;
+        }
+        EndPaint(window, &paint);
+        return 0;
+    }
+    return DefWindowProcW(window, message, param, data);
+}
+
+static BOOL show_preview(void)
+{
+    WNDCLASSW preview = {0};
+    preview.lpfnWndProc = preview_proc;
+    preview.hInstance = GetModuleHandleW(NULL);
+    preview.lpszClassName = L"MuyuAdrenoPreview";
+    if (!RegisterClassW(&preview)) return FALSE;
+    int width = GetSystemMetrics(SM_CXSCREEN);
+    int height = GetSystemMetrics(SM_CYSCREEN);
+    int scale = min(width / SurfaceWidth, height / SurfaceHeight) * 3 / 4;
+    int image_width = SurfaceWidth * scale, image_height = SurfaceHeight * scale;
+    HWND window = CreateWindowExW(WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
+                                  preview.lpszClassName, L"", WS_POPUP,
+                                  (width - image_width) / 2, (height - image_height) / 2,
+                                  image_width, image_height, NULL, NULL, preview.hInstance, NULL);
+    preview_painted = FALSE;
+    if (window) {
+        ShowWindow(window, SW_SHOWNOACTIVATE);
+        UpdateWindow(window);
+        ULONGLONG start = GetTickCount64();
+        while (GetTickCount64() - start < 3000 && IsWindow(window)) {
+            MSG event;
+            if (PeekMessageW(&event, window, 0, 0, PM_REMOVE))
+                DispatchMessageW(&event);
+            else
+                MsgWaitForMultipleObjects(0, NULL, FALSE, 50, QS_ALLINPUT);
+        }
+        DestroyWindow(window);
+    }
+    UnregisterClassW(preview.lpszClassName, preview.hInstance);
+    wprintf(L"BasicDisplay GDI preview painted=%d size=%dx%d (physical output unconfirmed)\n",
+            preview_painted, image_width, image_height);
+    return preview_painted;
+}
+#endif
+
+static HRESULT draw_triangle(ID3D11Device *device, ID3D11DeviceContext *context, ID3D11RenderTargetView *view)
+{
+    ID3D11VertexShader *vertex = NULL;
+    ID3D11PixelShader *pixel = NULL;
+    const D3D11_VIEWPORT viewport = {TriangleLeft, TriangleTop, TriangleWidth, TriangleHeight, 0, 1};
+    wprintf(L"Drawing offscreen triangle VS/PS 5.0\n");
+    fflush(stdout);
+    HRESULT status = ID3D11Device_CreateVertexShader(device, triangle_vs, sizeof(triangle_vs), NULL, &vertex);
+    if (FAILED(status)) {
+        wprintf(L"CreateVertexShader failed %08lx\n", (DWORD)status);
+        return status;
+    }
+    status = ID3D11Device_CreatePixelShader(device, triangle_ps, sizeof(triangle_ps), NULL, &pixel);
+    if (SUCCEEDED(status)) {
+        ID3D11DeviceContext_OMSetRenderTargets(context, 1, &view, NULL);
+        ID3D11DeviceContext_RSSetViewports(context, 1, &viewport);
+        ID3D11DeviceContext_IASetPrimitiveTopology(context, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        ID3D11DeviceContext_VSSetShader(context, vertex, NULL, 0);
+        ID3D11DeviceContext_PSSetShader(context, pixel, NULL, 0);
+        ID3D11DeviceContext_Draw(context, 3, 0);
+        ID3D11DeviceContext_OMSetRenderTargets(context, 0, NULL, NULL);
+        ID3D11DeviceContext_VSSetShader(context, NULL, NULL, 0);
+        ID3D11DeviceContext_PSSetShader(context, NULL, NULL, 0);
+        ID3D11PixelShader_Release(pixel);
+    } else {
+        wprintf(L"CreatePixelShader failed %08lx\n", (DWORD)status);
+    }
+    ID3D11VertexShader_Release(vertex);
+    return status;
+}
+
+static DWORD triangle_color(UINT column, UINT row)
+{
+    if (column < TriangleLeft || row < TriangleTop) return 0;
+    UINT horizontal = 2 * (column - TriangleLeft) + 1;
+    UINT vertical = 2 * (2 * (row - TriangleTop) + 1);
+    if (horizontal + vertical >= 2 * TriangleWidth) return 0;
+    UINT red = 4 * (2 * TriangleWidth - horizontal - vertical);
+    UINT green = 2 * horizontal;
+    UINT blue = vertical;
+    UINT total = red + green + blue;
+    return 0xff000000u | ((255 * red + total / 2) / total) |
+           (((255 * green + total / 2) / total) << 8) | (((255 * blue + total / 2) / total) << 16);
+}
+
+static BOOL close_rgb(DWORD actual, DWORD expected)
+{
+    if ((actual >> 24) != (expected >> 24)) return FALSE;
+    for (UINT shift = 0; shift < 24; shift += 8) {
+        int delta = (int)((actual >> shift) & 255) - (int)((expected >> shift) & 255);
+        if (delta < -1 || delta > 1) return FALSE;
+    }
+    return TRUE;
+}
+
 static HRESULT check_surface(ID3D11Device *device, ID3D11DeviceContext *context)
 {
     ID3D11Texture2D *target = NULL;
     ID3D11Texture2D *copy = NULL;
     ID3D11RenderTargetView *view = NULL;
     D3D11_TEXTURE2D_DESC desc = {0};
-    desc.Width = 257;
-    desc.Height = 113;
+    desc.Width = SurfaceWidth;
+    desc.Height = SurfaceHeight;
     desc.MipLevels = 1;
     desc.ArraySize = 1;
     desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
@@ -272,28 +397,55 @@ static HRESULT check_surface(ID3D11Device *device, ID3D11DeviceContext *context)
     desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
     status = ID3D11Device_CreateTexture2D(device, &desc, NULL, &copy);
     if (FAILED(status)) goto finish;
-    for (unsigned pass = 0; pass < 4; ++pass) {
-        const float color[4] = {pass == 0, pass == 1, pass == 2, pass != 3};
-        const DWORD expected = pass == 3 ? 0 : (0xff000000u | (255u << (pass * 8)));
+    for (unsigned pass = 0; pass <= 4; ++pass) {
+        const BOOL draw = pass == 4;
+        const DWORD clear = pass < 3 ? (0xff000000u | (255u << (pass * 8))) : 0;
+        UINT covered = 0;
         D3D11_MAPPED_SUBRESOURCE mapped = {0};
-        ID3D11DeviceContext_ClearRenderTargetView(context, view, color);
+        if (draw) {
+            status = draw_triangle(device, context, view);
+            if (FAILED(status)) goto finish;
+        } else {
+            const float color[4] = {pass == 0, pass == 1, pass == 2, pass != 3};
+            ID3D11DeviceContext_ClearRenderTargetView(context, view, color);
+        }
         ID3D11DeviceContext_CopyResource(context, (ID3D11Resource *)copy, (ID3D11Resource *)target);
         status = ID3D11DeviceContext_Map(context, (ID3D11Resource *)copy, 0, D3D11_MAP_READ, 0, &mapped);
-        if (FAILED(status)) goto finish;
+        if (FAILED(status)) {
+            wprintf(L"Map pass %u failed %08lx\n", pass, (DWORD)status);
+            goto finish;
+        }
         if (!mapped.pData || mapped.RowPitch < desc.Width * sizeof(DWORD)) status = E_UNEXPECTED;
         for (UINT row = 0; SUCCEEDED(status) && row < desc.Height; ++row) {
             const DWORD *pixels = (const DWORD *)((BYTE *)mapped.pData + (size_t)row * mapped.RowPitch);
             for (UINT column = 0; column < desc.Width; ++column) {
-                if (pixels[column] != expected) {
+                DWORD expected = draw ? triangle_color(column, row) : clear;
+                if (draw && expected) ++covered;
+                if (pixels[column] != expected && !(draw && expected && close_rgb(pixels[column], expected))) {
                     wprintf(L"Mismatch at %u,%u expected %08lx got %08lx\n", column, row, expected, pixels[column]);
                     status = E_FAIL;
                     break;
                 }
+#ifndef MUYU_HOST_CONTROL
+                if (draw) {
+                    DWORD rgba = pixels[column];
+                    preview_pixels[row][column] = ((rgba & 255) << 16) | (rgba & 0xff00) | ((rgba >> 16) & 255);
+                }
+#endif
             }
         }
         ID3D11DeviceContext_Unmap(context, (ID3D11Resource *)copy, 0);
         if (FAILED(status)) goto finish;
-        wprintf(L"Verified %ux%u RGBA %08lx\n", desc.Width, desc.Height, expected);
+        if (draw) {
+            if (covered != TriangleWidth * TriangleHeight / 2) {
+                status = E_UNEXPECTED;
+                goto finish;
+            }
+            wprintf(L"Verified %ux%u perspective triangle covered=%u background=%u\n",
+                    desc.Width, desc.Height, covered, desc.Width * desc.Height - covered);
+        } else {
+            wprintf(L"Verified %ux%u RGBA %08lx\n", desc.Width, desc.Height, clear);
+        }
     }
     status = ID3D11Device_GetDeviceRemovedReason(device);
 finish:
@@ -328,6 +480,7 @@ int main(int argc, char **argv)
     ID3D11DeviceContext *context = NULL;
     D3D_FEATURE_LEVEL level = 0;
     BOOL panel = TRUE;
+    BOOL preview = TRUE;
     const D3D_FEATURE_LEVEL requested[] = {D3D_FEATURE_LEVEL_11_0};
     HRESULT status = create_factory(&IID_IDXGIFactory1, (void **)&factory);
     if (FAILED(status)) goto finish;
@@ -358,7 +511,11 @@ int main(int argc, char **argv)
 #ifndef MUYU_HOST_CONTROL
     if (SUCCEEDED(status)) {
         panel = check_panel();
-        wprintf(L"Native panel %ls\n", panel ? L"PASS" : L"UNCONFIRMED");
+        if (panel) {
+            preview = show_preview();
+            panel = check_panel();
+        }
+        wprintf(L"BasicDisplay native mode %ls\n", panel ? L"PASS" : L"UNCONFIRMED");
         status = ID3D11Device_GetDeviceRemovedReason(device);
     }
 #endif
@@ -368,5 +525,5 @@ finish:
     if (adapter) IDXGIAdapter1_Release(adapter);
     if (factory) IDXGIFactory1_Release(factory);
     wprintf(L"D3D11 %ls HRESULT=%08lx\n", SUCCEEDED(status) ? L"PASS" : L"FAIL", (DWORD)status);
-    return FAILED(status) ? 1 : panel ? 0 : 4;
+    return FAILED(status) ? 1 : !panel ? 4 : preview ? 0 : 11;
 }

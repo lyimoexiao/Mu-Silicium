@@ -6,7 +6,8 @@ param(
     [string]$Source,
     [string]$OutDir,
     [string]$Linker,
-    [string]$SignThumbprint
+    [string]$SignThumbprint,
+    [string]$IntermediateDir
 )
 
 $ErrorActionPreference = 'Stop'
@@ -30,7 +31,8 @@ $Firmware = (Resolve-Path -LiteralPath $Firmware).Path
 $LlvmBin = (Resolve-Path -LiteralPath $LlvmBin).Path
 $Wdk = (Resolve-Path -LiteralPath $Wdk).Path
 $package = (New-Item -ItemType Directory -Path $OutDir -Force).FullName
-$objDir = (New-Item -ItemType Directory -Path "$source\intermediate\ARM64\Release" -Force).FullName
+if (!$IntermediateDir) { $IntermediateDir = Join-Path $source 'intermediate\ARM64\Release' }
+$objDir = (New-Item -ItemType Directory -Path $IntermediateDir -Force).FullName
 $traceDir = (New-Item -ItemType Directory -Path "$objDir\wpp" -Force).FullName
 $sdkBin = Join-Path $Sdk "bin\$kitVersion"
 $headers = Join-Path $Wdk "Include\$kitVersion"
