@@ -16,6 +16,7 @@ if exist "%SystemRoot%\System32\muyu-spi-fifo" set "SPIPKG=muyuspi"
 if /i "%~1"=="adk" goto adk
 if /i "%~1"=="observe" goto observe
 if /i "%~1"=="check" goto check
+if /i "%~1"=="off" goto poweroff
 if "%~1"=="" if exist "%SystemRoot%\System32\muyu-touch-test" call :touchtest
 if "%~1"=="" if exist "%SystemRoot%\System32\muyu-sensors" call :sensors
 if /i "%~1"=="sensors" (
@@ -70,6 +71,24 @@ set "DEST=X:"
 for /f %%D in ('%SystemRoot%\System32\muyu-devices.exe --diagnostic-drive') do set "DEST=%%D"
 exit /b 0
 
+:poweroff
+if /i not "%PROCESSOR_ARCHITECTURE%"=="ARM64" exit /b 2
+if /i not "%SystemRoot%"=="X:\Windows" exit /b 2
+reg query "HKLM\SYSTEM\CurrentControlSet\Control\MiniNT" >nul 2>&1 || exit /b 2
+reg query "HKLM\SYSTEM\CurrentControlSet\Enum\ACPI\MYUP0001" >nul 2>&1 || exit /b 2
+call :destination
+set "LOG=%DEST%\muyu-shutdown.log"
+if /i "%DEST%"=="X:" echo USB log unavailable. Take a photo if shutdown fails.
+>>"%LOG%" echo [%DATE% %TIME%] THP14 before shutdown
+"%SystemRoot%\System32\muyu-devices.exe" --report >>"%LOG%" 2>&1
+>>"%LOG%" echo [%DATE% %TIME%] Calling wpeutil shutdown
+echo Requesting shutdown. Keep the USB drive connected until power off.
+"%SystemRoot%\System32\wpeutil.exe" shutdown
+set "RESULT=!errorlevel!"
+echo wpeutil shutdown returned %RESULT%
+>>"%LOG%" echo [%DATE% %TIME%] wpeutil shutdown returned %RESULT%
+exit /b %RESULT%
+
 :check
 if /i not "%PROCESSOR_ARCHITECTURE%"=="ARM64" exit /b 2
 if /i not "%SystemRoot%"=="X:\Windows" exit /b 2
@@ -87,7 +106,7 @@ call "%SystemRoot%\System32\muyu-sensors.cmd" all
 set "SENSORS=!errorlevel!"
 call "%~f0" adk
 set "INVENTORY=!errorlevel!"
-echo [%DATE% %TIME%] observe=%OBSERVE% sensors=%SENSORS% inventory=%INVENTORY%>>"%DEST%\muyu-check.log"
+>>"%DEST%\muyu-check.log" echo [%DATE% %TIME%] observe=%OBSERVE% sensors=%SENSORS% inventory=%INVENTORY%
 echo Commands returned observe=%OBSERVE% sensors=%SENSORS% inventory=%INVENTORY%
 echo Inspect individual readings and status codes on %DEST%
 if not "%OBSERVE%/%SENSORS%/%INVENTORY%"=="0/0/0" exit /b 1
@@ -100,27 +119,57 @@ reg query "HKLM\SYSTEM\CurrentControlSet\Control\MiniNT" >nul 2>&1 || exit /b 2
 for %%H in (MYUP0001 MYUA0001 MYUG0735) do reg query "HKLM\SYSTEM\CurrentControlSet\Enum\ACPI\%%H" >nul 2>&1 || exit /b 2
 call :destination
 set "LOG=%DEST%\muyu-observe.log"
-set "FAILED=0"
+set "ADSP_QUERY=skipped"
+set "SSC_QUERY=skipped"
+set "POWER=skipped"
 echo Logging to %LOG%
-echo ===== muyu THP13 %DATE% %TIME% =====>>"%LOG%"
-call :load muyuadsp
-if errorlevel 1 (
-  set "FAILED=1"
-) else (
-  "X:\Muyu\adsp-query.exe" >>"%LOG%" 2>&1 || set "FAILED=1"
-  "X:\Muyu\ssc\muyu-ssc.exe" --observe >>"%LOG%" 2>&1 || set "FAILED=1"
+echo ===== muyu THP14 %DATE% %TIME% =====>>"%LOG%"
+call :observer MYUA0001 muyuadsp
+set "ADSP_LOAD=!errorlevel!"
+if "%ADSP_LOAD%"=="0" (
+  "X:\Muyu\adsp-query.exe" >>"%LOG%" 2>&1
+  set "ADSP_QUERY=!errorlevel!"
+  "X:\Muyu\ssc\muyu-ssc.exe" --observe >>"%LOG%" 2>&1
+  set "SSC_QUERY=!errorlevel!"
 )
-call :load muyupower
-if errorlevel 1 (
-  set "FAILED=1"
-) else (
+call :observer MYUP0001 muyupower
+set "POWER_LOAD=!errorlevel!"
+if "%POWER_LOAD%"=="0" (
   "X:\Muyu\muyu-power.exe" >>"%LOG%" 2>&1
   set "POWER=!errorlevel!"
-  echo Power query mask=!POWER! ^(1=BCL 2=Type-C 4=backlight^)>>"%LOG%"
-  if not "!POWER!"=="0" if not "!POWER!"=="4" set "FAILED=1"
+  >>"%LOG%" echo Power query mask=!POWER! ^(1=BCL 2=Type-C 4=backlight^)
 )
+set "SUMMARY=ADSP-load=%ADSP_LOAD% ADSP=%ADSP_QUERY% SSC=%SSC_QUERY% Power-load=%POWER_LOAD% Power-mask=%POWER%"
+>>"%LOG%" echo %SUMMARY%
+echo %SUMMARY%
 call :snapshot
-exit /b !FAILED!
+if not "%ADSP_QUERY%/%SSC_QUERY%"=="0/0" exit /b 1
+if not "%POWER%"=="0" if not "%POWER%"=="4" exit /b 1
+exit /b 0
+
+:observer
+set "PRESENT="
+set "BOUND="
+set "STARTED="
+set "DRIVERLESS="
+for /f "tokens=1,2,3" %%A in ('pnputil /enum-devices /connected /instanceid "ACPI\%~1\0" /services') do (
+  if /i "%%C"=="ACPI\%~1\0" set "PRESENT=1"
+  if /i "%%A %%B"=="Status: Started" set "STARTED=1"
+  if /i "%%A %%B %%C"=="Problem Code: 28" set "DRIVERLESS=1"
+  if /i "%%A"=="Service:" set "BOUND=%%B"
+)
+if defined PRESENT (
+  if defined STARTED if /i "!BOUND!"=="%~2" (
+    >>"%LOG%" echo %~2 already started on ACPI\%~1\0
+    exit /b 0
+  )
+  if not defined BOUND if defined DRIVERLESS (
+    call :load %~2
+    exit /b !errorlevel!
+  )
+)
+>>"%LOG%" echo Cannot bind %~2 on ACPI\%~1\0. Present=!PRESENT! service=!BOUND! started=!STARTED!
+exit /b 2
 
 :snapshot
 for %%S in (muyuspi muyupower muyulight muyuadsp muyuspb muyui2c muyukbd muyuuart5 muyuuart10 muyuawid Adreno735) do (

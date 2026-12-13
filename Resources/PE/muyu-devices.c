@@ -58,7 +58,8 @@ static DeviceGroup groups[] = {
     {L"ADSP",   L"ACPI\\MYUA0001\\", NULL},
     {L"GPU",    L"ACPI\\MYUG0735\\", NULL},
     {L"WLAN",   L"PCI\\VEN_17CB&DEV_1107", NULL},
-    {L"PCI",    L"PCI\\",            NULL}
+    {L"PCI",    L"PCI\\",            NULL},
+    {L"VHF",    L"VHF\\HID_DEVICE_SYSTEM_VHF\\", NULL}
 };
 
 enum { device_columns = 4, device_rows = (_countof(groups) + device_columns - 1) / device_columns };
@@ -576,7 +577,7 @@ static void collect_diagnostics(void)
     BOOL test = GetFileAttributesW(L"X:\\Windows\\System32\\muyu-touch-test") != INVALID_FILE_ATTRIBUTES;
     if (fifo_test()) {
         swprintf(diagnostics, _countof(diagnostics),
-            L"THP13 %ls Step=%lu SPI=%08lX Touch=%ls %lu/%lu Err=%08lX Ports=%ls Rows=+%lu Cal=%lu Fast=%lu Active=%lums Bad=%lu DPI=%u FAT32=%ls",
+            L"THP14 %ls Step=%lu SPI=%08lX Touch=%ls %lu/%lu Err=%08lX Ports=%ls Rows=+%lu Cal=%lu Fast=%lu Active=%lums Bad=%lu DPI=%u FAT32=%ls",
             spi_value(L"GpioSpi") ? L"GPIO SPI" : spi_value(L"DmaBlocked") ? L"DMA off" :
                 (spi_value(L"Mode") & 1) ? L"DMA" : spi,
             spi_value(L"Stage"), spi_value(L"Error"),
@@ -629,7 +630,8 @@ static void append_hardware_info(void)
         L"TSENS ResMask=%lx Enabled=%lx Valid=%lu MaxMilliC=%ld\r\n"
         L"Hall Inputs=%lu Status=%08lX Raw=%lu LidClosed=%lu Tablet=%lu Reports=%lu\r\n"
         L"Keys VHF=%08lX Valid=%lu Enabled=%lu Reports=%lu Failures=%lu RTC Valid=%lu Seconds=%lu\r\n"
-        L"GPIO SPI FastMinUs=%lu FastMeanUs=%lu FastMaxUs=%lu FastBlockMaxUs=%lu FastTimeoutBytes=%lu\r\n",
+        L"GPIO SPI FastMinUs=%lu FastMeanUs=%lu FastMaxUs=%lu FastBlockMaxUs=%lu FastTimeoutBytes=%lu\r\n"
+        L"GPIO SPI BarrierMedianUs=%lu OrderedMedianUs=%lu OrderedRead=%lu OrderedReject=%lu FastSamples=%lu FastBadHeaders=%lu\r\n",
         GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN), display.DeviceString, monitor.DeviceID,
         dpi, MulDiv(dpi, 100, 96), edid_info,
         driver_value(thermal, L"ResMask"), driver_value(thermal, L"EnabledMask"),
@@ -641,7 +643,9 @@ static void append_hardware_info(void)
         driver_value(power, L"KeysEnabled"), driver_value(power, L"KeysReports"),
         driver_value(power, L"KeysFailures"), driver_value(power, L"RtcValid"),
         driver_value(power, L"RtcSeconds"), spi_value(L"FastMinUs"), spi_value(L"FastMeanUs"),
-        spi_value(L"FastMaxUs"), spi_value(L"FastBlockMaxUs"), spi_value(L"FastTimeoutBytes"));
+        spi_value(L"FastMaxUs"), spi_value(L"FastBlockMaxUs"), spi_value(L"FastTimeoutBytes"),
+        spi_value(L"BarrierMedianUs"), spi_value(L"OrderedMedianUs"), spi_value(L"OrderedRead"), spi_value(L"OrderedReject"),
+        spi_value(L"FastSamples"), spi_value(L"FastBadHeaders"));
     for (size_t index = 0; index < _countof(managers); ++index) {
         const Manager *manager = &managers[index];
         used = wcslen(report);
@@ -785,7 +789,7 @@ static void finish_calibration(HWND window)
         used += length;
     }
     swprintf(report + used, _countof(report) - used,
-        L"THP13 CalCount=%lu Fit=%d Saved=%d Version=%d Q16=%d,%d,%d,%d,%d,%d\r\n",
+        L"THP14 CalCount=%lu Fit=%d Saved=%d Version=%d Q16=%d,%d,%d,%d,%d,%d\r\n",
         sample_count, valid, saved, mapping.version, mapping.horizontal[0], mapping.horizontal[1],
         mapping.horizontal[2], mapping.vertical[0], mapping.vertical[1], mapping.vertical[2]);
     save_snapshot();
@@ -886,7 +890,7 @@ static void start_calibration(HWND owner)
     type.lpszClassName = L"MuyuCalibration";
     if (!RegisterClassW(&type))
         return;
-    HWND window = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, type.lpszClassName, L"muyu THP13",
+    HWND window = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, type.lpszClassName, L"muyu THP14",
         WS_POPUP | WS_VISIBLE, 0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN),
         owner, NULL, type.hInstance, NULL);
     if (window)

@@ -162,6 +162,54 @@ def extract(image, index, paths, output):
                     "--preserve-dir-structure", "--dest-dir=" + str(output)], check=True)
 
 
+def prepare_vhf(args, donor, base, stage):
+    include = Path("Windows/INF/mshidkmdf.inf")
+    driver = SYSTEM / "drivers/mshidkmdf.sys"
+    registry = SYSTEM / "config/SYSTEM"
+    parent = Path("Windows/INF/hidvhf.inf")
+    repository = SYSTEM / "DriverStore/FileRepository/mshidkmdf.inf_arm64_7c5613d8edf33056/mshidkmdf.inf"
+    extract(args.install, args.index, ["\\" + str(path) for path in (include, repository, driver)], donor)
+    extract(args.winpe, 1, ["\\" + str(path) for path in (parent, driver, registry)], base)
+    required = {
+        donor / include: "086cfd93451de78d172384de4956a04443eb5d92576db316471085066558f92a",
+        base / parent: "a503d2f43ccf901ce5142ce5f4b468430e64c0d3b9123c704f8d8daa5f898abd",
+        base / driver: "c363d97c5f036acc7a863e98d949c32873a056b37aabef02a17b37a3a9fe272c",
+    }
+    for path, digest in required.items():
+        if hashlib.sha256(path.read_bytes()).hexdigest() != digest:
+            raise ValueError(f"Unexpected ARM64 26100.1 HID component {path}")
+    if (donor / driver).read_bytes() != (base / driver).read_bytes():
+        raise ValueError("Windows and PE HID miniports differ")
+    if (donor / include).read_bytes() != (donor / repository).read_bytes():
+        raise ValueError("Windows HID INF copies differ")
+    for path in (include, repository):
+        (stage / path).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(donor / path, stage / path)
+    config = r"DriverDatabase\DriverPackages\hidvhf.inf_arm64_39cca68a2a1ac05f\Configurations\vhfdevice.NT"
+    with hive(base / registry) as winpe:
+        with key(winpe, r"ControlSet001\Services\mshidkmdf") as service:
+            image = value(service, "ImagePath")[1].decode("utf-16-le").rstrip("\0")
+            if image.lower() != r"\systemroot\system32\drivers\mshidkmdf.sys":
+                raise ValueError(f"Unexpected HID miniport service {image}")
+        with key(winpe, config) as target:
+            if value(target, "IncludedInfs") != (7, "MsHidKmdf.inf\0\0".encode("utf-16-le")):
+                raise ValueError("Unexpected VHF dependencies")
+            binding = "mshidkmdf\0".encode("utf-16-le")
+            try:
+                existing = value(target, "Service")
+            except FileNotFoundError:
+                check(REG.ORSetValue(target, "Service", 1, binding, len(binding)))
+            else:
+                if existing != (1, binding):
+                    raise ValueError("Refusing to replace a different VHF service")
+        (stage / registry).parent.mkdir(parents=True, exist_ok=True)
+        check(REG.ORSaveHive(winpe, str(stage / registry), 10, 0))
+    with hive(stage / registry) as saved, key(saved, config) as target:
+        if value(target, "Service") != (1, binding):
+            raise ValueError("VHF binding was not saved")
+    print("Verified VHF include and mshidkmdf service for ARM64 PE 26100.1")
+
+
 def manifests_for(image, index, work):
     result = subprocess.check_output([WIM, "dir", image, str(index), "--path=/Windows/WinSxS/Manifests"])
     listing = result.decode("utf-8", "replace").splitlines()
@@ -349,6 +397,8 @@ def build(args, work):
             print("Checking four native ARM64 graphics drivers against the PE runtime")
     software = SYSTEM / "config/SOFTWARE"
     base = work / "base"
+    if args.vhf:
+        prepare_vhf(args, donor, base, stage)
     extract(args.winpe, 1, [r"\Windows\System32\config\SOFTWARE", r"\Windows\System32\wpeinit.exe",
                             r"\Windows\System32\vds.exe", r"\Windows\System32\muyu-spi-fifo",
                             r"\Windows\System32\apisetschema.dll", r"\Windows\System32\net.exe"], base)
@@ -398,6 +448,7 @@ if __name__ == "__main__":
     parser.add_argument("--winpe", required=True, type=Path)
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--monitor", type=Path)
+    parser.add_argument("--vhf", action="store_true", help="Restore the ARM64 PE 26100.1 VHF miniport INF and binding")
     parser.add_argument("--dxcore", type=Path, help="Add DirectX diagnostics using Microsoft ARM64 DXCore 26100.2454")
     options = parser.parse_args()
     if options.output.exists():

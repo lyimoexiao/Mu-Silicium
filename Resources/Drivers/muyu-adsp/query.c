@@ -74,6 +74,12 @@ static __declspec(noinline) void QueryDevice(void)
         Value(" flags-in=", report.InFlags);
         Value(" flags-out=", report.OutFlags);
         Text("\r\n");
+        if (report.State == AdspSlaveMissing) {
+            Text((report.Present & AdspIn) ? "SMP2P 443 present, no published slave-kernel match" :
+                                             "SMP2P 443 missing");
+            Text((report.Present & AdspOut) ? ", 429 present" : ", 429 missing");
+            Text(", FIFO frames not inspected\r\n");
+        }
         Pipe("TX", &report.Tx);
         Pipe("RX", &report.Rx);
     }

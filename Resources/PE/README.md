@@ -1,6 +1,6 @@
 # muyu ARM64 diagnostic WinPE
 
-THP13 starts from the Microsoft ARM64 ADK WinPE 26100 image for a FAT32
+THP14 starts from the Microsoft ARM64 ADK WinPE 26100 image for a FAT32
 USB drive. It works independently of the tablet's Android partitions.
 Use an empty local output directory for each build. Keep stock firmware,
 personal calibration, signing keys and Windows images outside Git.
@@ -13,7 +13,7 @@ scripts verify the original byte digests.
 
 | Local path | GitHub repository | Tested commit |
 | --- | --- | --- |
-| `drivers/muyu-touch` | `lyimoexiao/nt36532e_win` | `3bc530531dca2d8cb7263974cec79a878764a40d` |
+| `drivers/muyu-touch` | `lyimoexiao/nt36532e_win` | `35e4a5e159cd5aca8ab1f562672ca8b615150cf4` |
 | `pe-work/uke-ref` | `MuxYang/uke-woa-repository` | `7051f4a6b0376fd01fc9b2f9d90ec65c7d826060` |
 | `pe-work/uke-latest` | `MuxYang/uke-woa-repository` | `f9953984fd1254c415e3fbd524ccf7cf45a3f283` |
 | `pe-work/uke-efi` | `MuxYang/Mu-Silicium-uke` | `739df8f9674268f9f167a7c53f81a0ddc8aef153` |
@@ -54,7 +54,7 @@ if ($LASTEXITCODE) { throw 'Controller clock interface check failed' }
 $manual = 'muyupower','muyulight','muyuadsp','muyuspb','muyui2c','muyukbd','muyuuart5','muyuuart10','muyuawid'
 .\tools\build_muyu_winpe.ps1 -Arm64 $adk -Packages $kit -Certificate $cert `
     -Manual $manual -Output pe-work\adk-base
-python tools/add_muyu_mmc.py --install $install --winpe pe-work\adk-base\Media\sources\boot.wim `
+python tools/add_muyu_mmc.py --install $install --winpe pe-work\adk-base\Media\sources\boot.wim --vhf `
     --monitor "$kit\muyu-devices.exe" --dxcore $dxcore --output pe-work\adk-test\boot.wim
 if ($LASTEXITCODE) { throw 'MMC integration failed' }
 .\wimlib\wimlib-imagex.exe verify pe-work\adk-test\boot.wim
@@ -66,6 +66,19 @@ refer to this same path. Keep `muyu-diag.tag` and `muyu-boot.log` at
 the volume root. Do not add the historical PECMD overlay to this image.
 
 ## Startup and diagnostics
+
+The USB loader uses `bootmenupolicy Legacy` and `displaymessage Recovery`
+on the default entry in the offline BCD. These settings select the
+`Please wait` title and a horizontal progress bar during RAM disk loading.
+The bar clears when the boot manager finishes loading the image. The
+firmware BootMenu and the default Windows loader remain unchanged.
+
+THP14 uses `--vhf` to supply the Microsoft `MsHidKmdf.inf` include
+and the missing `vhfdevice.NT` service binding in a copy of the PE hive.
+The importer checks the ARM64 26100.1 files and keeps the PE driver
+binaries. Verify both `VHF\HID_DEVICE_SYSTEM_VHF` children in the
+inventory after `check`. The power and Hall parent services can start
+even when SetupAPI fails to configure the children with `0xe0000219`.
 
 `startnet.cmd` launches VDS and `muyu-devices.exe --launch` before
 `wpeinit`. Both MMC processes launch in parallel.
@@ -92,22 +105,32 @@ the GPIO fallback and raw 20-row rotation. Leave SE DMA disabled until
 the IOMMU route has been verified. The remaining twelve packages under
 `X:\Drivers` are for manual tests. The GPU kit is separate.
 
-`muyuspi` 1.0.0.9 checks the QUP0 vote register before and after writes.
+`muyuspi` 1.0.0.11 checks the QUP0 vote register before and after writes.
 It preserves wrapper votes while another serial engine is active and
 rechecks deferred votes on later D0 cycles. `muyui2c` and `muyuspb`
 1.0.0.2 query the wrapper through ACPI. These packages and the UART
 drivers must remain readers of shared clock state. The SPI clock update
 assumes a single writer. An additional clock writer would need arbitration.
-`nt36xxx` 22.39.13.0 rotates matrix rows before contact detection,
+`nt36xxx` 22.39.14.0 rotates matrix rows before contact detection,
 reserves contact IDs pending a lift and excludes pen packets from touch.
 
 | Command in ARM64 PE | Action and evidence |
 | --- | --- |
 | `muyu-pe-init adk` | Refresh inventory and SPI/touch status. Inspect `muyu-inventory.log`, `muyu-pe.log` and SetupAPI. |
+| `muyu-pe-init off` | Record a final device report in `muyu-shutdown.log` and request shutdown via Wpeutil. If Wpeutil returns, record its exit code. Check actual power state separately. |
 | `muyu-pe-init check` | Run `observe`, `muyu-sensors all` and `adk` in sequence. Save command exit codes in `muyu-check.log`. Check individual readings even when commands succeed. GPU, UART and I²C remain manual. |
 | `muyu-pe-init observe` | Load the ADSP and PMIC observers. Log passive SSC data, Type-C, BCL, S1B/S2B, buttons and RTC to `muyu-observe.log`. Missing backlight does not invalidate PMIC samples. |
 | `muyu-sensors all` | Probe GPIO 99/100, the Hall sensor and TSENS in `muyu-sensors.log`. |
 | `muyu-gpu-test run` | Attempt a single display handoff in this PE session and check D3D11 hardware render target readback. Save `muyu-gpu.log` and any available kernel logs. Display output can stop. Reboot PE for basic display. |
+
+The observer reuses a running service when the ACPI instance and service
+name match. If `check` returns `observe=1`, read the summary in `muyu-observe.log`.
+`ADSP-load` and `Power-load` are driver load results. A failed load
+leaves the corresponding queries marked `skipped`. `ADSP=3` or `SSC=8`
+calls for checking the shared memory state and FIFO issue flags. The
+`Power-mask` bits indicate missing BCL (1), Type-C (2) and backlight (4)
+readings. Missing only the backlight is expected with the I²C drivers
+unloaded and does not fail `observe`.
 
 The GPU test stages eight runtime files from `X:\Muyu\Graphics\Runtime`
 on the RAM disk. Existing system DLLs are never replaced. Normal boot
@@ -127,7 +150,7 @@ validation. See the individual directories under `Resources/Drivers`.
 ## Historical troubleshooting
 
 The following notes describe earlier experiments. Old BCD entries,
-QC SPI packages and PECMD test flags are not part of THP13.
+QC SPI packages and PECMD test flags are not part of THP14.
 
 ### Boot driver matching
 
@@ -346,6 +369,26 @@ data memory barriers around the MISO sample. After two consecutive
 bad headers the driver reverts to the original timing until the next
 D0 entry. Short reads and writes keep their original timing. DMA
 remains disabled on the FIFO-disabled engine.
+
+THP14 pairs `muyuspi` 1.0.0.11 with `nt36xxx` 22.39.14.0. The touch
+driver assigns contacts jointly using their measured positions and
+recent motion. Motion estimates only affect matching. The driver keeps
+the 20-row correction and suppresses movement within two pixels of an
+established contact. Test accelerating drags across the seam, crossing
+two fingers and lifting one finger while the other keeps moving.
+
+After a valid initial frame, SPI4 alternates eight pairs of full reads.
+`BarrierMedianUs` measures the original fast path. `OrderedMedianUs`
+measures the ARM64 STLR, LDAR and STR sequence. `OrderedRead=1` requires
+at least six wins and a median at least 1% lower. The trial and selected
+ordered path check both the header and the payload sum for lengths
+`0x4bf` and `0x509`. `OrderedReject` records 1 for an invalid header,
+2 for an unknown length or 3 for a checksum mismatch. A failure ends the
+trial or disables the ordered path until the next D0 entry. An invalid
+ordered sample is discarded. The original barrier method keeps its
+existing header checks. `FastSamples` and `FastMeanUs` describe the
+first window after selection. Compare `ActiveUs` on the device before
+drawing conclusions about the reporting rate.
 
 Drag across the middle of the panel for ten seconds, try quick taps
 and then lift both fingers after a two-finger gesture. `Fast=1` means

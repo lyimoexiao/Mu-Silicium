@@ -199,6 +199,8 @@ function Set-WinpeHive([string]$Hive, [scriptblock]$Change) {
 $store = "$media\EFI\Microsoft\Boot\BCD"
 (Get-Item -LiteralPath $store -Force).IsReadOnly = $false
 Invoke-WinpeTool bcdedit @('/store', $store, '/set', '{default}', 'testsigning', 'on')
+Invoke-WinpeTool bcdedit @('/store', $store, '/set', '{default}', 'bootmenupolicy', 'Legacy')
+Invoke-WinpeTool bcdedit @('/store', $store, '/set', '{default}', 'displaymessage', 'Recovery')
 $listing = Invoke-WinpeTool bcdedit @('/store', $store, '/enum', 'all', '/v')
 $listing | Out-File "$root\BCD.txt"
 if (@($listing -match '\[boot\]\\sources\\boot\.wim,').Count -ne 2 -or

@@ -1,4 +1,4 @@
-"""Run the muyu SPI clock lifecycle with simulated registers and no device access."""
+"""Run the muyu SPI clock and touch transfer checks with simulated registers."""
 
 import argparse
 import subprocess
@@ -175,9 +175,163 @@ int main(void) {
     puts("PASS mapping failures, readback, invalid register, unstable samples, timeout, rollback and concurrent changes");
 }
 '''
+gpio = source[source.index("static NTSTATUS gpio_exchange_fast"):source.index("static NTSTATUS exchange(")]
+transfer = stub + r'''
+#define _ARM64_ 1
+#define ARM64_PREVENT_REGISTER_WRITEBACK(type, address) ((void)0)
+#define min(left, right) ((left) < (right) ? (left) : (right))
+#define STATUS_DEVICE_DATA_ERROR 104
+''' + types + r'''
+static ULONG pins[4096], phase, position, blocks, timeout_block, ticks, selected;
+static UCHAR frame[TOUCH_READ_BYTES], data[TOUCH_READ_BYTES+2];
+static MUYU_SPI bus;
+static void record(const wchar_t *name, ULONG value) {
+    assert(!phase && pins[3073]==2);
+    if(!wcscmp(name,L"OrderedRead")) selected=value;
+}
+static void progress(MUYU_SPI *spi, ULONG stage) {spi->stage=stage;}
+static ULONGLONG tick(void) {
+    if(!pins[3073]) {
+        ++blocks;
+        assert(!phase && !pins[2049] && position==8*min(blocks*64,TOUCH_READ_BYTES));
+        ticks+=bus.use_ordered ? 4000 : 5000;
+        if(blocks==timeout_block) ticks=GPIO_TIMEOUT_TICKS;
+    }
+    return ticks;
+}
+#define KeQueryInterruptTimePrecise(counter) tick()
+static void MemoryBarrier(void) {
+    if(phase) {
+        assert(!bus.use_ordered && (phase==1 || phase==3));
+        ++phase;
+    } else assert(!position);
+}
+static void WriteULongNoFence(volatile ULONG *address, ULONG value) {
+    assert(address==pins+2049 && *address!=value && !pins[3073]);
+    if(value) {
+        assert(!phase && value==2);
+        phase=bus.use_ordered ? 2 : 1;
+    } else {
+        assert(phase==4);
+        phase=0;
+        ++position;
+    }
+    *address=value;
+}
+static ULONG ReadULongNoFence(const volatile ULONG *address) {
+    assert(address==pins+1 && phase==2 && position<8*TOUCH_READ_BYTES);
+    phase=bus.use_ordered ? 4 : 3;
+    return 0xfffffffeU | ((frame[position/8] >> (7-position%8)) & 1);
+}
+static void WriteULongRelease(volatile ULONG *address, ULONG value) {
+    assert(bus.use_ordered && value==2);
+    WriteULongNoFence(address,value);
+}
+static ULONG ReadULongAcquire(const volatile ULONG *address) {
+    assert(bus.use_ordered);
+    return ReadULongNoFence(address);
+}
+static void write_reg(PULONG base, ULONG offset, ULONG value) {
+    assert(base==pins && !phase && (offset==PIN_SELECT+4 || offset==PIN_MOSI+4));
+    base[offset/4]=value;
+}
+static ULONG read_reg(PULONG base, ULONG offset) {assert(0);return 0;}
+''' + gpio + r'''
+static void make_payload(ULONG words) {
+    ULONG sum=0;
+    for(unsigned offset=278;offset<278+4*words;offset+=2)
+        sum+=frame[offset]+256*frame[offset+1];
+    frame[262]=(UCHAR)(0U-sum);
+    frame[263]=(UCHAR)((0U-sum)>>8);
+    frame[266]=(UCHAR)words;
+    frame[267]=(UCHAR)(words>>8);
+    frame[268]=frame[269]=0;
+    for(unsigned index=262;index<270;index++) frame[index+8]=255-frame[index];
+}
+static void reset(void) {
+    memset(&bus,0,sizeof(bus));
+    bus.fast_frame=bus.logged_frame=TRUE;
+    bus.buffer=data+1;
+    bus.pins=pins;
+    pins[3073]=2;
+    timeout_block=selected=0;
+    for(unsigned index=0;index<TOUCH_READ_BYTES;index++) frame[index]=(UCHAR)index;
+    frame[258]=0xa5;
+    make_payload(0x509);
+}
+static void run(int valid) {
+    memset(data,0x5a,sizeof(data));
+    frame[259]=valid!=0 ? 0x61 : 0;
+    ticks=position=blocks=0;
+    NTSTATUS status=timeout_block ? STATUS_IO_TIMEOUT : (valid!=1 && bus.use_ordered ? STATUS_DEVICE_DATA_ERROR : STATUS_SUCCESS);
+    assert(gpio_exchange(&bus,TOUCH_READ_BYTES,TRUE)==status);
+    ULONG bytes=timeout_block ? min(64*timeout_block,TOUCH_READ_BYTES) : TOUCH_READ_BYTES;
+    assert(position==8*bytes && !memcmp(frame,bus.buffer,bytes) && data[0]==0x5a && data[bytes+1]==0x5a);
+    assert(!phase && !pins[2049] && pins[3073]==2 && !pins[1025]);
+}
+int main(void) {
+    reset();
+    for(unsigned index=0;index<2*GPIO_TRIAL_PAIRS;index++) {
+        assert(bus.use_ordered==(index&1));
+        run(1);
+    }
+    assert(selected && bus.use_ordered && bus.trial_us[0][0]==42500 && bus.trial_us[1][0]==34000);
+    assert(!bus.window_frames);
+    for(unsigned index=0;index<64;index++) run(1);
+    assert(bus.logged_window && bus.window_min_us==34000);
+    frame[723]^=8;
+    run(2);
+    frame[723]^=8;
+    assert(!bus.failed && !bus.logged_window);
+    run(1);
+    run(0);
+    assert(!selected && !bus.use_ordered && bus.fast_frame);
+    run(0);
+    assert(!bus.fast_frame);
+    for(unsigned scenario=0;scenario<4;scenario++) {
+        reset();
+        for(unsigned index=0;index<GPIO_TRIAL_PAIRS;index++) {
+            gpio_select_read(&bus,42000);
+            gpio_select_read(&bus,scenario==0 ? 42000 : scenario==1 ? 42100 :
+                scenario==2 ? 41999 : index<5 ? 32000 : 44000);
+        }
+        assert(!selected && !bus.use_ordered);
+    }
+    for(unsigned words=0x4bf;words<=0x509;words+=0x4a) {
+        reset();
+        make_payload(words);
+        run(1);
+        assert(bus.use_ordered);
+        frame[277+4*words]^=1;
+        run(2);
+        assert(!bus.use_ordered && !bus.failed && bus.fast_frame);
+    }
+    reset();
+    frame[269]=255;
+    frame[277]=0;
+    run(2);
+    assert(!bus.use_ordered && !bus.failed && bus.fast_frame && bus.trial_frames==2*GPIO_TRIAL_PAIRS);
+    for(unsigned index=0;index<2*GPIO_TRIAL_PAIRS;index++) {
+        reset();
+        for(unsigned trial=0;trial<=index;trial++) run(trial!=index);
+        assert(!selected && !bus.use_ordered && bus.trial_frames==2*GPIO_TRIAL_PAIRS);
+    }
+    for(unsigned mode=0;mode<=1;mode++) {
+        for(unsigned block=1;block<=85;block++) {
+            reset();
+            timeout_block=block;
+            bus.use_ordered=mode;
+            run(1);
+            assert(bus.failed && !bus.window_frames);
+        }
+    }
+    puts("PASS GPIO medians, outliers, both checksums, bad lengths, headers, fallback, wire payload and 170 timeouts");
+}
+'''
 with tempfile.TemporaryDirectory() as work:
-    output = Path(work, "clocks.exe")
-    subprocess.run([args.zig, "cc", "-std=c11", "-O2", "-UNDEBUG", "-DPAGE_SIZE=4096",
-                    "-I", helpers, helpers / "uke_qup_spi_hw.c", "-x", "c", "-", "-o", output],
-                   input=test.encode(), check=True)
-    subprocess.run([output], check=True)
+    for name, program in (("clocks", test), ("transfer", transfer)):
+        output = Path(work, name + ".exe")
+        subprocess.run([args.zig, "cc", "-std=c11", "-O2", "-UNDEBUG", "-DPAGE_SIZE=4096",
+                        "-I", helpers, helpers / "uke_qup_spi_hw.c", "-x", "c", "-", "-o", output],
+                       input=program.encode(), check=True)
+        subprocess.run([output], check=True)
