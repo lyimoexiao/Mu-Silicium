@@ -1,0 +1,58 @@
+[Version]
+Signature = "$WINDOWS NT$"
+Class = @CLASS@
+ClassGuid = @GUID@
+Provider = %Provider%
+DriverVer = 12/13/2026,1.0.0.2
+CatalogFile = @SERVICE@.cat
+PnpLockdown = 1
+
+[DestinationDirs]
+DefaultDestDir = 13
+
+[SourceDisksNames]
+1 = %Description%
+
+[SourceDisksFiles]
+@SERVICE@.sys = 1
+
+[ControlFlags]
+ExcludeFromSelect = *
+
+[Manufacturer]
+%Provider% = Muyu,NTarm64.10.0...26100
+
+[Muyu.NTarm64.10.0...26100]
+%Description% = Uart, ACPI\@HARDWARE@
+
+[Uart.NT]
+CopyFiles = @@SERVICE@.sys
+@PORTREG@
+
+[Uart.NT.Services]
+AddService = @SERVICE@, 0x00000002, Service
+
+[Service]
+DisplayName = %Description%
+ServiceType = 1
+StartType = 3
+ErrorControl = 1
+ServiceBinary = %13%\@SERVICE@.sys
+Dependencies = SerCx2
+AddReg = Telemetry
+
+[Telemetry]
+HKR,Parameters,Stage,0x00010001,0
+HKR,Parameters,VotesRequired,0x00010001,@REQUIRED@
+HKR,Parameters,VotesMissing,0x00010001,0xFFFFFFFF
+HKR,Parameters,PinMismatchMask,0x00010001,0xFFFFFFFF
+
+[Uart.NT.Wdf]
+KmdfService = @SERVICE@, Framework
+
+[Framework]
+KmdfLibraryVersion = 1.33
+
+[Strings]
+Provider = "muyu WinPE"
+Description = "Xiaomi Pad 7 Pro @DESCRIPTION@ (manual diagnostics)"

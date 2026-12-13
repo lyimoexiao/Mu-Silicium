@@ -1,0 +1,58 @@
+[Version]
+Signature = "$WINDOWS NT$"
+Class = System
+ClassGuid = {4d36e97d-e325-11ce-bfc1-08002be10318}
+Provider = %Provider%
+DriverVer = 12/13/2026,1.0.0.2
+CatalogFile = muyupower.cat
+PnpLockdown = 1
+
+[Manufacturer]
+%Provider% = Models,NTarm64.10.0...26100
+
+[Models.NTarm64.10.0...26100]
+%Device% = Power, ACPI\MYUP0001
+
+[ControlFlags]
+ExcludeFromSelect = *
+
+[DestinationDirs]
+DefaultDestDir = 13
+
+[SourceDisksNames]
+1 = %Device%,,,
+
+[SourceDisksFiles]
+muyupower.sys = 1
+
+[Power.NT]
+CopyFiles = Files
+
+[Files]
+muyupower.sys
+
+[Power.NT.HW]
+AddReg = Permissions
+
+[Permissions]
+HKR,,Security,,"D:P(A;;GA;;;SY)(A;;GR;;;BA)"
+
+[Power.NT.Services]
+AddService = muyupower, 0x2, Service
+
+[Service]
+DisplayName = %Device%
+ServiceType = 1
+StartType = 3
+ErrorControl = 1
+ServiceBinary = %13%\muyupower.sys
+
+[Power.NT.Wdf]
+KmdfService = muyupower, Framework
+
+[Framework]
+KmdfLibraryVersion = 1.33
+
+[Strings]
+Provider = "muyu community"
+Device = "Xiaomi Pad 7 Pro PMIC observer (read only)"

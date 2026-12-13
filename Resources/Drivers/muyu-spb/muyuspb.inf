@@ -1,0 +1,61 @@
+[Version]
+Signature = "$WINDOWS NT$"
+Class = System
+ClassGuid = {4D36E97D-E325-11CE-BFC1-08002BE10318}
+Provider = %Provider%
+DriverVer = 12/13/2026,1.0.0.2
+CatalogFile = muyuspb.cat
+PnpLockdown = 1
+
+[DestinationDirs]
+DefaultDestDir = 13
+
+[SourceDisksNames]
+1 = %Service%
+
+[SourceDisksFiles]
+muyuspb.sys = 1
+
+[ControlFlags]
+ExcludeFromSelect = *
+
+[Manufacturer]
+%Provider% = Muyu,NTarm64.10.0...26100
+
+[Muyu.NTarm64.10.0...26100]
+%Port0% = Controller, ACPI\MYUI0000
+%Port12% = Controller, ACPI\MYUI000C
+%Port11% = Controller, ACPI\MYUI000B
+%Port8% = Controller, ACPI\MYUI0008
+
+[Controller.NT]
+CopyFiles = @muyuspb.sys
+
+[Controller.NT.Services]
+AddService = muyuspb, 0x00000002, SpbService
+
+[SpbService]
+DisplayName = %Service%
+ServiceType = 1
+StartType = 3
+ErrorControl = 1
+ServiceBinary = %13%\muyuspb.sys
+Dependencies = SpbCx
+AddReg = Permissions
+
+[Permissions]
+HKR,Parameters,EnabledBuses,0x00010001,0
+
+[Controller.NT.Wdf]
+KmdfService = muyuspb, Framework
+
+[Framework]
+KmdfLibraryVersion = 1.33
+
+[Strings]
+Provider = "muyu WinPE"
+Service = "muyu GENI I2C manual diagnostics"
+Port0 = "muyu I2C0 QUP0 SE0 (backlight)"
+Port12 = "muyu I2C12 QUP1 SE4 (backlight)"
+Port11 = "muyu I2C11 QUP1 SE3 (amplifier ID)"
+Port8 = "muyu I2C8 QUP1 SE0 (front camera ID)"

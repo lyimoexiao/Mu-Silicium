@@ -1,0 +1,54 @@
+[Version]
+Signature = "$WINDOWS NT$"
+Class = System
+ClassGuid = {4D36E97D-E325-11CE-BFC1-08002BE10318}
+Provider = %Provider%
+DriverVer = 12/13/2026,@version@
+CatalogFile = @name@.cat
+PnpLockdown = 1
+
+[DestinationDirs]
+DefaultDestDir = 13
+
+[SourceDisksNames]
+1 = %Description%
+
+[SourceDisksFiles]
+@name@.sys = 1
+
+[ControlFlags]
+ExcludeFromSelect = *
+
+[Manufacturer]
+%Provider% = Muyu,NTarm64.10.0...26100
+
+[Muyu.NTarm64.10.0...26100]
+%Description% = Diagnostic, ACPI\@hardware@
+
+[Diagnostic.NT]
+CopyFiles = @@name@.sys
+
+[Diagnostic.NT.Services]
+AddService = @name@, 0x00000002, Service
+
+[Service]
+DisplayName = %Description%
+ServiceType = 1
+StartType = 3
+ErrorControl = 1
+ServiceBinary = %13%\@name@.sys
+Dependencies = @dependency@
+AddReg = Parameters
+
+[Parameters]
+HKR,Parameters,@field@,0x00010001,0
+
+[Diagnostic.NT.Wdf]
+KmdfService = @name@, Framework
+
+[Framework]
+KmdfLibraryVersion = 1.33
+
+[Strings]
+Provider = "muyu WinPE"
+Description = "Xiaomi Pad 7 Pro @description@ (manual diagnostic)"

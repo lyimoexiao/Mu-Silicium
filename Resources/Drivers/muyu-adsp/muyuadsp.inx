@@ -1,0 +1,49 @@
+[Version]
+Signature = "$WINDOWS NT$"
+Class = System
+ClassGuid = {4D36E97D-E325-11CE-BFC1-08002BE10318}
+Provider = %Provider%
+DriverVer = 12/13/2026,1.0.0.1
+CatalogFile = muyuadsp.cat
+PnpLockdown = 1
+
+[DestinationDirs]
+DefaultDestDir = 13
+
+[SourceDisksNames]
+1 = %Description%
+
+[SourceDisksFiles]
+muyuadsp.sys = 1
+
+[ControlFlags]
+ExcludeFromSelect = *
+
+[Manufacturer]
+%Provider% = Muyu,NTarm64.10.0...26100
+
+[Muyu.NTarm64.10.0...26100]
+%Description% = Observe, ACPI\MYUA0001
+
+[Observe.NT]
+CopyFiles = @muyuadsp.sys
+
+[Observe.NT.Services]
+AddService = muyuadsp, 0x00000002, Service
+
+[Service]
+DisplayName = %Description%
+ServiceType = 1
+StartType = 3
+ErrorControl = 1
+ServiceBinary = %13%\muyuadsp.sys
+
+[Observe.NT.Wdf]
+KmdfService = muyuadsp, Framework
+
+[Framework]
+KmdfLibraryVersion = 1.33
+
+[Strings]
+Provider = "muyu WinPE"
+Description = "Xiaomi Pad 7 Pro ADSP read-only observer (manual diagnostic)"

@@ -1,0 +1,49 @@
+[Version]
+Signature = "$WINDOWS NT$"
+Class = System
+ClassGuid = {4D36E97D-E325-11CE-BFC1-08002BE10318}
+Provider = %Provider%
+DriverVer = 12/13/2026,1.0.0.1
+CatalogFile = muyuawid.cat
+PnpLockdown = 1
+
+[DestinationDirs]
+DefaultDestDir = 13
+
+[SourceDisksNames]
+1 = %Service%
+
+[SourceDisksFiles]
+muyuawid.sys = 1
+
+[ControlFlags]
+ExcludeFromSelect = *
+
+[Manufacturer]
+%Provider% = Muyu,NTarm64.10.0...26100
+
+[Muyu.NTarm64.10.0...26100]
+%Service% = Probe, ACPI\MYUM0001
+
+[Probe.NT]
+CopyFiles = @muyuawid.sys
+
+[Probe.NT.Services]
+AddService = muyuawid, 0x00000002, ProbeService
+
+[ProbeService]
+DisplayName = %Service%
+ServiceType = 1
+StartType = 3
+ErrorControl = 1
+ServiceBinary = %13%\muyuawid.sys
+
+[Probe.NT.Wdf]
+KmdfService = muyuawid, Framework
+
+[Framework]
+KmdfLibraryVersion = 1.33
+
+[Strings]
+Provider = "muyu WinPE"
+Service = "muyu AW88261 read-only identity diagnostics"

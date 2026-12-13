@@ -1,0 +1,58 @@
+[Version]
+Signature = "$WINDOWS NT$"
+Class = System
+ClassGuid = {4d36e97d-e325-11ce-bfc1-08002be10318}
+Provider = %Provider%
+DriverVer = 12/13/2026,1.0.0.1
+CatalogFile = muyulight.cat
+PnpLockdown = 1
+
+[Manufacturer]
+%Provider% = Models,NTarm64.10.0...26100
+
+[Models.NTarm64.10.0...26100]
+%Device% = Light, ACPI\MYUL0001
+
+[ControlFlags]
+ExcludeFromSelect = *
+
+[DestinationDirs]
+DefaultDestDir = 13
+
+[SourceDisksNames]
+1 = %Device%,,,
+
+[SourceDisksFiles]
+muyulight.sys = 1
+
+[Light.NT]
+CopyFiles = Files
+
+[Files]
+muyulight.sys
+
+[Light.NT.HW]
+AddReg = Permissions
+
+[Permissions]
+HKR,,Security,,"D:P(A;;GA;;;SY)(A;;GR;;;BA)"
+
+[Light.NT.Services]
+AddService = muyulight, 0x2, Service
+
+[Service]
+DisplayName = %Device%
+ServiceType = 1
+StartType = 3
+ErrorControl = 1
+ServiceBinary = %13%\muyulight.sys
+
+[Light.NT.Wdf]
+KmdfService = muyulight, Framework
+
+[Framework]
+KmdfLibraryVersion = 1.33
+
+[Strings]
+Provider = "muyu community"
+Device = "Xiaomi Pad 7 Pro dual KTZ8866 backlight monitor (read only)"
