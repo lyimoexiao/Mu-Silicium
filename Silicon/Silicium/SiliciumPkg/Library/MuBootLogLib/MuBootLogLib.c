@@ -8,6 +8,7 @@
 #include <Library/DebugLib.h>
 #include <Library/MemoryAllocationLib.h>
 #include <Library/MuBootLog.h>
+#include <Library/PcdLib.h>
 #include <Library/UefiBootServicesTableLib.h>
 
 #include <Protocol/AcpiSystemDescriptionTable.h>
@@ -15,6 +16,10 @@
 
 #define MU_BOOT_LOG_PATH  L"\\muyu-boot.log"
 #define MU_PE_WIM_PATH    L"\\sources\\boot.wim"
+#define MU_PE_MARKER      L"\\muyu-diag.tag"
+
+STATIC CHAR16 mPendingLog[2048];
+STATIC UINTN  mPendingLength;
 
 STATIC
 EFI_STATUS
@@ -60,6 +65,15 @@ OpenPeRoot (
     if (EFI_ERROR (Status)) {
       DEBUG ((EFI_D_WARN, "[MuLog] OpenVolume[%u] failed: %r\n", Index, Status));
       continue;
+    }
+
+    if (FixedPcdGetBool (PcdRequirePeLogMarker)) {
+      Status = Volume->Open (Volume, &File, MU_PE_MARKER, EFI_FILE_MODE_READ, 0);
+      if (EFI_ERROR (Status)) {
+        Volume->Close (Volume);
+        continue;
+      }
+      File->Close (File);
     }
 
     Status = Volume->Open (
@@ -164,6 +178,14 @@ MuBootLogWrite (
   DEBUG ((EFI_D_WARN, "[MuLog] %s\n", Message));
   Status = OpenPeRoot (&Root);
   if (EFI_ERROR (Status)) {
+    UINTN Length = StrLen (Message);
+    if (Length + 2 <= ARRAY_SIZE (mPendingLog) - mPendingLength) {
+      for (UINTN Index = 0; Index < Length; Index++) {
+        mPendingLog[mPendingLength++] = Message[Index];
+      }
+      mPendingLog[mPendingLength++] = L'\r';
+      mPendingLog[mPendingLength++] = L'\n';
+    }
     DEBUG ((EFI_D_WARN, "[MuLog] OpenPeRoot failed: %r\n", Status));
     return Status;
   }
@@ -196,6 +218,14 @@ MuBootLogWrite (
     Bom    = 0xFEFF;
     Size   = sizeof (Bom);
     Status = File->Write (File, &Size, &Bom);
+  }
+
+  if (!EFI_ERROR (Status) && (mPendingLength != 0)) {
+    Size   = mPendingLength * sizeof (CHAR16);
+    Status = File->Write (File, &Size, mPendingLog);
+    if (!EFI_ERROR (Status) && (Size == mPendingLength * sizeof (CHAR16))) {
+      mPendingLength = 0;
+    }
   }
 
   if (!EFI_ERROR (Status)) {

@@ -45,6 +45,7 @@
   MuBootLogLib
   PrintLib
   IoLib
+  TimerLib
   DxeServicesLib
   DxeServicesTableLib
 
@@ -63,12 +64,14 @@
   gUsbControllerInitGuid
 
 [Protocols]
+  gEfiDriverBindingProtocolGuid
   gEfiLoadedImageProtocolGuid
   gKeypadDeviceProtocolGuid
   gEfiGraphicsOutputProtocolGuid
   gEfiSimpleTextInputExProtocolGuid
   gEfiUsb2HcProtocolGuid
   gEfiUsbIoProtocolGuid
+  gEfiPciIoProtocolGuid
   gHardwareInterruptProtocolGuid
   gEfiPartitionInfoProtocolGuid
   gEfiSimpleFileSystemProtocolGuid

@@ -1,3 +1,4 @@
+#include <Library/BaseLib.h>
 #include <Library/DebugLib.h>
 #include <Library/FrameBufferBltLib.h>
 #include <Library/UefiBootServicesTableLib.h>
@@ -7,11 +8,38 @@
 #include <Library/PcdLib.h>
 
 #include <Configuration/BootDevices.h>
+#include <Protocol/EdidActive.h>
+#include <Protocol/EdidDiscovered.h>
 
 //
 // Global Variables
 //
 STATIC FRAME_BUFFER_CONFIGURE *FrameBufferConfiguration;
+STATIC EFI_EDID_ACTIVE_PROTOCOL     mActiveEdid;
+STATIC EFI_EDID_DISCOVERED_PROTOCOL mDiscoveredEdid;
+
+STATIC
+BOOLEAN
+GetPanelEdid (
+  IN UINT32 Width,
+  IN UINT32 Height
+  )
+{
+  STATIC CONST UINT8 Header[] = { 0, 255, 255, 255, 255, 255, 255, 0 };
+  CONST UINT8        *Edid    = FixedPcdGetPtr (PcdFrameBufferEdid);
+
+  if ((FixedPcdGetSize (PcdFrameBufferEdid) != 128) ||
+      (CompareMem (Edid, Header, sizeof (Header)) != 0) ||
+      (CalculateCheckSum8 (Edid, 128) != 0) || (Edid[126] != 0) ||
+      (Width != (UINT32)(Edid[56] | ((Edid[58] & 0xF0) << 4))) ||
+      (Height != (UINT32)(Edid[59] | ((Edid[61] & 0xF0) << 4)))) {
+    return FALSE;
+  }
+
+  mActiveEdid.SizeOfEdid = 128;
+  mActiveEdid.Edid       = (UINT8 *)Edid;
+  return TRUE;
+}
 
 EFI_STATUS
 FrameBufferQueryMode (
@@ -290,7 +318,18 @@ RegisterFrameBuffer (
   }
 
   // Register GOP Protocol
-  Status = gBS->InstallMultipleProtocolInterfaces (&ImageHandle, &gEfiDevicePathProtocolGuid, &DisplayDevicePath, &gEfiGraphicsOutputProtocolGuid, &mFrameBuffer, NULL);
+  if (GetPanelEdid (Width, Height)) {
+    Status = gBS->InstallMultipleProtocolInterfaces (
+                    &ImageHandle,
+                    &gEfiDevicePathProtocolGuid, &DisplayDevicePath,
+                    &gEfiGraphicsOutputProtocolGuid, &mFrameBuffer,
+                    &gEfiEdidActiveProtocolGuid, &mActiveEdid,
+                    &gEfiEdidDiscoveredProtocolGuid, &mDiscoveredEdid,
+                    NULL
+                    );
+  } else {
+    Status = gBS->InstallMultipleProtocolInterfaces (&ImageHandle, &gEfiDevicePathProtocolGuid, &DisplayDevicePath, &gEfiGraphicsOutputProtocolGuid, &mFrameBuffer, NULL);
+  }
   if (EFI_ERROR (Status)) {
     DEBUG ((EFI_D_ERROR, "Failed to Register GOP Protocol!\n"));
     ASSERT_EFI_ERROR (Status);

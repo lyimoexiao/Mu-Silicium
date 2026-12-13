@@ -16,6 +16,7 @@
   SiliciumPkg/SiliciumPkg.dec
 
 [LibraryClasses]
+  BaseLib
   DebugLib
   FrameBufferBltLib
   UefiBootServicesTableLib
@@ -29,9 +30,12 @@
   gSiliciumPkgTokenSpaceGuid.PcdFrameBufferWidth
   gSiliciumPkgTokenSpaceGuid.PcdFrameBufferHeight
   gSiliciumPkgTokenSpaceGuid.PcdFrameBufferColorDepth
+  gSiliciumPkgTokenSpaceGuid.PcdFrameBufferEdid
 
 [Protocols]
   gEfiGraphicsOutputProtocolGuid
+  gEfiEdidActiveProtocolGuid
+  gEfiEdidDiscoveredProtocolGuid
   gEfiDevicePathProtocolGuid
 
 [Depex]

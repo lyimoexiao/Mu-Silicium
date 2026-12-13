@@ -39,6 +39,7 @@
   gSiliciumPkgTokenSpaceGuid.PcdFrameBufferHeight|0|UINT32|0x0000A001
   gSiliciumPkgTokenSpaceGuid.PcdFrameBufferColorDepth|0|UINT8|0x0000A002
   gSiliciumPkgTokenSpaceGuid.PcdFrameBufferDelay|0|UINT32|0x0000A003
+  gSiliciumPkgTokenSpaceGuid.PcdFrameBufferEdid|{0x00}|VOID*|0x0000A004
 
   #
   # Timer
@@ -54,6 +55,7 @@
   gSiliciumPkgTokenSpaceGuid.PcdUsbSpmiArbiterBase|0|UINT32|0x0000A603
   gSiliciumPkgTokenSpaceGuid.PcdUsbGlinkInterrupt|0|UINT32|0x0000A604
   gSiliciumPkgTokenSpaceGuid.PcdUsbAdspPilInfo|0|UINT32|0x0000A605
+  gSiliciumPkgTokenSpaceGuid.PcdRequirePeLogMarker|FALSE|BOOLEAN|0x0000A606
 
   #
   # SMBIOS

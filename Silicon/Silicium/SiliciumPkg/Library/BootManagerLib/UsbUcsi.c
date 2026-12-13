@@ -4,6 +4,7 @@
 #include <Library/MuBootLog.h>
 #include <Library/PcdLib.h>
 #include <Library/PrintLib.h>
+#include <Library/TimerLib.h>
 #include <Library/UefiBootServicesTableLib.h>
 #include <Protocol/HardwareInterrupt.h>
 
@@ -48,7 +49,10 @@ STATIC EFI_GUID mGlinkProtocol = { 0x3bfcf64d, 0x00cd, 0x41cb, { 0xbe, 0xa5, 0xa
 STATIC EFI_GUID mPmicGlinkProtocol = { 0x7429eb07, 0xf2e3, 0x4a6b, { 0xaa, 0x96, 0xc9, 0x09, 0xcd, 0x95, 0x6e, 0xf7 } };
 
 STATIC EFI_HARDWARE_INTERRUPT_PROTOCOL *mInterrupt;
-STATIC volatile UINT32 mIpccInterrupts;
+STATIC HARDWARE_INTERRUPT_SOURCE       mRegisteredIpcc;
+STATIC volatile UINT32                 mIpccInterrupts;
+STATIC BOOLEAN                         mAdspPilAttempted;
+STATIC EFI_STATUS                      mAdspPilStatus = EFI_NOT_READY;
 
 STATIC
 VOID
@@ -69,20 +73,30 @@ PrepareIpccPolling (
   VOID
   )
 {
-  HARDWARE_INTERRUPT_SOURCE Source = FixedPcdGet32 (PcdUsbGlinkInterrupt);
-  EFI_STATUS                Status;
-  BOOLEAN                   Enabled = TRUE;
+  HARDWARE_INTERRUPT_SOURCE       Source = FixedPcdGet32 (PcdUsbGlinkInterrupt);
+  EFI_HARDWARE_INTERRUPT_PROTOCOL *Interrupt;
+  EFI_STATUS                      Status;
+  BOOLEAN                         Enabled = TRUE;
 
   if (Source < 32) {
     return EFI_UNSUPPORTED;
   }
-  Status = gBS->LocateProtocol (&gHardwareInterruptProtocolGuid, NULL, (VOID **)&mInterrupt);
+  Status = gBS->LocateProtocol (&gHardwareInterruptProtocolGuid, NULL, (VOID **)&Interrupt);
   if (EFI_ERROR (Status)) {
     return Status;
   }
-  Status = mInterrupt->RegisterInterruptSource (mInterrupt, Source, IpccInterrupt);
-  if (EFI_ERROR (Status)) {
-    return Status;
+  if (Interrupt == NULL) {
+    return EFI_NOT_READY;
+  }
+  if (mRegisteredIpcc == 0) {
+    mInterrupt = Interrupt;
+    Status = mInterrupt->RegisterInterruptSource (mInterrupt, Source, IpccInterrupt);
+    if (EFI_ERROR (Status)) {
+      return Status;
+    }
+    mRegisteredIpcc = Source;
+  } else if ((mInterrupt != Interrupt) || (mRegisteredIpcc != Source)) {
+    return EFI_NOT_READY;
   }
   Status = mInterrupt->DisableInterruptSource (mInterrupt, Source);
   if (EFI_ERROR (Status)) {
@@ -216,21 +230,48 @@ ConfigureUcsi (
   MU_UCSI    *Data = &State;
   CHAR16     Message[96];
   UINT8      Features;
+  EFI_STATUS QueryStatus;
+  EFI_STATUS IrqStatus;
+  BOOLEAN    Enabled = FALSE;
+  UINT32     Before;
+  UINT32     After;
+  UINT64     Start;
+  UINT64     Elapsed;
 
   Status = Link->IsOpen (&Open);
   if (!EFI_ERROR (Status) && !Open) {
     MuBootLogWrite (L"UCSI connecting PMIC_RTR_ADSP_APPS");
+    if (!UsbPortIsIdle ()) {
+      MuBootLogWrite (L"UCSI port changed before Connect");
+      return EFI_NOT_READY;
+    }
+    Before = mIpccInterrupts;
+    Start  = GetPerformanceCounter ();
     Status = Link->Connect ();
+    Elapsed = GetTimeInNanoSecond (GetPerformanceCounter () - Start);
+    After = mIpccInterrupts;
+    QueryStatus = Link->IsOpen (&Open);
+    IrqStatus = mInterrupt->GetInterruptSourceState (mInterrupt, FixedPcdGet32 (PcdUsbGlinkInterrupt), &Enabled);
     UnicodeSPrint (Message, sizeof (Message), L"UCSI PMIC Connect=%r", Status);
     MuBootLogWrite (Message);
+    UnicodeSPrint (Message, sizeof (Message), L"UCSI PMIC Raw=%016lx Ms=%lu IsOpen=%r Open=%u",
+                   (UINT64)Status, Elapsed / 1000000, QueryStatus, (UINT32)Open);
+    MuBootLogWrite (Message);
+    UnicodeSPrint (Message, sizeof (Message), L"UCSI GIC Query=%r Enabled=%u IsrBefore=%u IsrAfter=%u",
+                   IrqStatus, (UINT32)Enabled, Before, After);
+    MuBootLogWrite (Message);
     if (!EFI_ERROR (Status)) {
-      Status = Link->IsOpen (&Open);
+      Status = QueryStatus;
     }
   }
   if (EFI_ERROR (Status) || !Open) {
     return EFI_ERROR (Status) ? Status : EFI_NOT_READY;
   }
   MuBootLogWrite (L"UCSI reading version");
+  if (!UsbPortIsIdle ()) {
+    MuBootLogWrite (L"UCSI port changed before version read");
+    return EFI_NOT_READY;
+  }
   Status = Link->Read (&Data, sizeof (State));
   if (EFI_ERROR (Status)) {
     return Status;
@@ -298,9 +339,17 @@ RequestUsbDualRole (
     return;
   }
   if (FixedPcdGet32 (PcdUsbAdspPilInfo) != 0) {
-    Status = StartUsbAdsp ();
-    UnicodeSPrint (Message, sizeof (Message), L"UCSI ADSP PIL=%r", Status);
-    MuBootLogWrite (Message);
+    if (!mAdspPilAttempted) {
+      mAdspPilAttempted = TRUE;
+      Status = StartUsbAdsp ();
+      mAdspPilStatus = Status;
+      UnicodeSPrint (Message, sizeof (Message), L"UCSI ADSP PIL=%r", Status);
+      MuBootLogWrite (Message);
+    }
+    if (EFI_ERROR (mAdspPilStatus)) {
+      MuBootLogWrite (L"UCSI skipped: ADSP PIL failed");
+      return;
+    }
   }
   if (!Idle || !UsbPortIsIdle ()) {
     MuBootLogWrite (L"UCSI skipped: partner present");

@@ -9,6 +9,7 @@
 #include <Library/PcdLib.h>
 #include <Library/DxeServicesTableLib.h>
 #include <Library/DebugLib.h>
+#include <Library/BaseMemoryLib.h>
 #include <Library/DevicePathLib.h>
 #include <Library/AcpiTableUpdateLib.h>
 #include <Library/DeviceBootManagerLib.h>
@@ -26,7 +27,9 @@
 #include <Library/IoLib.h>
 
 #include <Protocol/SimpleFileSystem.h>
+#include <Protocol/DriverBinding.h>
 #include <Protocol/LoadedImage.h>
+#include <Protocol/PciIo.h>
 #include <Protocol/Usb2HostController.h>
 #include <Protocol/UsbIo.h>
 
@@ -66,7 +69,15 @@ typedef struct {
 STATIC EFI_GUID mUsbPowerGuid  = { 0xe07df17e, 0xe79e, 0x4150, { 0x93, 0x78, 0x50, 0x62, 0x3a, 0x14, 0x99, 0x4a } };
 STATIC EFI_GUID mUsbConfigGuid = { 0xe722b03f, 0xb250, 0x42ce, { 0x8e, 0xbd, 0x5b, 0xd5, 0x18, 0x12, 0xd0, 0x37 } };
 STATIC EFI_GUID mUsbConfigFile = { 0xcd823a4d, 0x7dec, 0x4531, { 0xae, 0x5d, 0x41, 0x34, 0xfa, 0x41, 0x27, 0xb8 } };
+STATIC EFI_GUID mXhciFile      = { 0xb7f50e91, 0xa759, 0x412c, { 0xad, 0xe4, 0xdc, 0xd0, 0x3e, 0x7f, 0x7c, 0x28 } };
+STATIC EFI_GUID mXhciEmulationFile = { 0xbeb12bee, 0xf6e1, 0x11e1, { 0x9f, 0xb8, 0x6c, 0x62, 0x6d, 0xe4, 0xae, 0xb1 } };
+STATIC EFI_DRIVER_BINDING_SUPPORTED mEmulationSupported;
+STATIC UINT32   mDuplicateHostProbes;
 STATIC BOOLEAN  mDeferredPeripheralInit;
+STATIC BOOLEAN  mXhciDispatched;
+STATIC BOOLEAN  mUsbConfigStarted;
+STATIC UINT32   mDeviceOrientation;
+STATIC UINT32   mDeviceSink;
 STATIC UINT32   mInitialRole = MAX_UINT32;
 STATIC UINT32   mInitialOrientation;
 STATIC UINT32   mUsbSamples[4];
@@ -211,18 +222,12 @@ UsbAdspPowerSafe (
 
 STATIC
 EFI_STATUS
-DispatchUsbConfig (
-  VOID
+DispatchUsbDriver (
+  IN EFI_GUID *File
   )
 {
   EFI_LOADED_IMAGE_PROTOCOL *Image;
   EFI_STATUS                Status;
-  VOID                      *Config;
-
-  Status = gBS->LocateProtocol (&mUsbConfigGuid, NULL, &Config);
-  if (Status != EFI_NOT_FOUND) {
-    return Status;
-  }
   Status = gBS->HandleProtocol (gImageHandle, &gEfiLoadedImageProtocolGuid, (VOID **)&Image);
   if (EFI_ERROR (Status)) {
     return Status;
@@ -230,35 +235,11 @@ DispatchUsbConfig (
   if ((Image == NULL) || (Image->DeviceHandle == NULL)) {
     return EFI_NOT_FOUND;
   }
-  Status = gDS->Schedule (Image->DeviceHandle, &mUsbConfigFile);
+  Status = gDS->Schedule (Image->DeviceHandle, File);
   if (EFI_ERROR (Status)) {
     return Status;
   }
-  MuBootLogWrite (L"USB dispatch UsbConfigDxe");
-  Status = gDS->Dispatch ();
-  if (EFI_ERROR (Status)) {
-    return Status;
-  }
-  return gBS->LocateProtocol (&mUsbConfigGuid, NULL, &Config);
-}
-
-STATIC
-VOID
-EFIAPI
-SampleUsbPartner (
-  IN EFI_EVENT Event,
-  IN VOID      *Context
-  )
-{
-  MU_USB_PORT_STATUS Port = { 0 };
-  EFI_STATUS         Status;
-
-  Status = ReadUsbPartner (&Port);
-  mUsbSamples[(!EFI_ERROR (Status) && (Port.Role <= 2)) ? Port.Role : 3]++;
-  if (mDeferredPeripheralInit && !EFI_ERROR (Status) && (Port.Role == 1)) {
-    mDeferredPeripheralInit = FALSE;
-    EfiEventGroupSignal (&gUsbControllerInitGuid);
-  }
+  return gDS->Dispatch ();
 }
 
 STATIC
@@ -356,15 +337,20 @@ LogUsbDevices (
 
   if (FixedPcdGetBool (PcdUseUsbTypeCPartner)) {
     MU_USB_PORT_STATUS Port = { 0 };
-    VOID               *Config;
     EFI_STATUS         ConfigStatus;
+    UINTN              ConfigCount;
 
-    ConfigStatus = gBS->LocateProtocol (&mUsbConfigGuid, NULL, &Config);
-    Status       = ReadUsbPartner (&Port);
+    ConfigStatus = gBS->LocateHandleBuffer (ByProtocol, &mUsbConfigGuid, NULL, &ConfigCount, &Handles);
+    if (EFI_ERROR (ConfigStatus)) {
+      ConfigCount = 0;
+    } else {
+      FreePool (Handles);
+    }
+    Status = ReadUsbPartner (&Port);
     UnicodeSPrint (
-      Message, sizeof (Message), L"TypeC %s Config=%r Power=%r Role=%u Raw=%x,%x Defer=%u",
+      Message, sizeof (Message), L"TypeC %s Config=%r Power=%r Role=%u Raw=%x,%x Defer=%u ConfigHandles=%u",
       (Event == NULL) ? L"Menu" : L"Ready", ConfigStatus, Status, Port.Role,
-      Port.Status[0], Port.Status[1], mDeferredPeripheralInit
+      Port.Status[0], Port.Status[1], mDeferredPeripheralInit, ConfigCount
       );
     MuBootLogWrite (Message);
     LogUsbPower (&Port);
@@ -400,8 +386,8 @@ LogUsbDevices (
   }
 
   UnicodeSPrint (
-    Message, sizeof (Message), L"USB %s HC=%u IF=%u Hub=%u HID=%u Storage=%u",
-    (Event == NULL) ? L"Menu" : L"Ready", Controllers, Interfaces, Hubs, Hid, Storage
+    Message, sizeof (Message), L"USB %s HC=%u IF=%u Hub=%u HID=%u Storage=%u Duplicate=%u",
+    (Event == NULL) ? L"Menu" : L"Ready", Controllers, Interfaces, Hubs, Hid, Storage, mDuplicateHostProbes
     );
   MuBootLogWrite (Message);
   DEBUG ((DEBUG_INFO, "[Mu] %s\n", Message));
@@ -571,24 +557,286 @@ PlatformBootManagerBeforeConsole ()
   // Execute Secondary Before Console
   DeviceBootManagerBeforeConsole (NULL, NULL);
 
-  if (FixedPcdGetBool (PcdUseUsbTypeCPartner)) {
-    MU_USB_PORT_STATUS Port = { 0 };
-
-    for (UINTN Attempt = 0; Attempt < 3; Attempt++) {
-      if (Attempt != 0) {
-        gBS->Stall (100000);
-      }
-      if (!EFI_ERROR (ReadUsbPartner (&Port))) {
-        mInitialRole = Port.Role;
-        mInitialOrientation = Port.Orientation;
-        if ((Port.Role == 1) || (Port.Role == 2)) {
-          break;
-        }
-      }
-    }
-  } else {
+  if (!FixedPcdGetBool (PcdUseUsbTypeCPartner)) {
     EfiEventGroupSignal (&gUsbControllerInitGuid);
   }
+}
+
+STATIC
+BOOLEAN
+IsUsbDevicePartner (
+  IN CONST MU_USB_PORT_STATUS *Port
+  )
+{
+  return (Port->Role == 1) && (Port->Source == 0) &&
+         ((Port->Orientation == 1) || (Port->Orientation == 2));
+}
+
+STATIC
+BOOLEAN
+StableUsbPartner (
+  IN BOOLEAN CheckSource
+  )
+{
+  MU_USB_PORT_STATUS    Port = { 0 };
+  MU_USB_PORT_STATUS    Last = { 0 };
+  MU_USB_POWER_PROTOCOL *Power;
+  UINTN                 Stable = 0;
+  BOOLEAN               Ready;
+  BOOLEAN               Vbus;
+
+  if (EFI_ERROR (gBS->LocateProtocol (&mUsbPowerGuid, NULL, (VOID **)&Power)) ||
+      (Power == NULL) || (Power->Revision != 0x10003) || (Power->GetTypeCPortStatus == NULL) ||
+      (CheckSource && ((Power->GetVbusSourceOk == NULL) || (Power->GetVbusDetect == NULL)))) {
+    return FALSE;
+  }
+  for (UINTN Attempt = 0; Attempt < 12; Attempt++) {
+    if (Attempt != 0) {
+      gBS->Stall (100000);
+    }
+    if (EFI_ERROR (Power->GetTypeCPortStatus (0, &Port)) || (Port.Role > 2) ||
+        ((Port.Role == 0) && (Port.Orientation != 0)) ||
+        ((Port.Role == 1) && !IsUsbDevicePartner (&Port)) ||
+        ((Port.Role == 2) && ((Port.Sink != 0) || (Port.Orientation < 1) || (Port.Orientation > 2)))) {
+      Stable = 0;
+      continue;
+    }
+    if (CheckSource) {
+      if ((Port.Role != 2) || (Port.Orientation != mInitialOrientation)) {
+        return FALSE;
+      }
+      if (EFI_ERROR (Power->GetVbusDetect (0, &Vbus)) || Vbus ||
+          EFI_ERROR (Power->GetVbusSourceOk (0, &Ready)) || !Ready) {
+        Stable = 0;
+        continue;
+      }
+    }
+    if ((Port.Role != Last.Role) || (Port.Orientation != Last.Orientation) ||
+        (Port.Sink != Last.Sink) || (Port.Source != Last.Source)) {
+      Stable = 0;
+    }
+    Last = Port;
+    if (++Stable == 3) {
+      if (!CheckSource) {
+        mInitialRole = Port.Role;
+        mInitialOrientation = Port.Orientation;
+      }
+      return TRUE;
+    }
+  }
+  return FALSE;
+}
+
+STATIC
+EFI_STATUS
+GetUsbHostState (
+  OUT EFI_HANDLE *Pending,
+  OUT BOOLEAN    *Connected
+  )
+{
+  EFI_STATUS          Status;
+  EFI_HANDLE          *Handles;
+  EFI_PCI_IO_PROTOCOL *Pci;
+  UINTN               Count;
+  VOID                *Host;
+  UINT8               Class[3];
+
+  *Pending   = NULL;
+  *Connected = FALSE;
+  Status = gBS->LocateProtocol (&gEfiUsb2HcProtocolGuid, NULL, &Host);
+  if (Status != EFI_NOT_FOUND) {
+    *Connected = !EFI_ERROR (Status);
+    return Status;
+  }
+
+  Status = gBS->LocateHandleBuffer (ByProtocol, &gEfiPciIoProtocolGuid, NULL, &Count, &Handles);
+  if (EFI_ERROR (Status)) {
+    return (Status == EFI_NOT_FOUND) ? EFI_SUCCESS : Status;
+  }
+  for (UINTN Index = 0; Index < Count; Index++) {
+    Status = gBS->HandleProtocol (Handles[Index], &gEfiPciIoProtocolGuid, (VOID **)&Pci);
+    if (EFI_ERROR (Status)) {
+      break;
+    }
+    Status = Pci->Pci.Read (Pci, EfiPciIoWidthUint8, 9, sizeof (Class), Class);
+    if (EFI_ERROR (Status)) {
+      break;
+    }
+    if ((Class[0] == 0x30) && (Class[1] == 0x03) && (Class[2] == 0x0C)) {
+      if (*Pending != NULL) {
+        Status = EFI_ALREADY_STARTED;
+        break;
+      }
+      *Pending = Handles[Index];
+    }
+  }
+  FreePool (Handles);
+  return Status;
+}
+
+STATIC
+EFI_STATUS
+EFIAPI
+SingleHostSupported (
+  IN EFI_DRIVER_BINDING_PROTOCOL *This,
+  IN EFI_HANDLE                  Controller,
+  IN EFI_DEVICE_PATH_PROTOCOL    *Remaining OPTIONAL
+  )
+{
+  EFI_STATUS Status;
+  EFI_HANDLE Pending;
+  BOOLEAN    Connected;
+
+  Status = mEmulationSupported (This, Controller, Remaining);
+  if (EFI_ERROR (Status)) {
+    return Status;
+  }
+
+  Status = GetUsbHostState (&Pending, &Connected);
+  if (Connected || (Pending != NULL)) {
+    mDuplicateHostProbes++;
+    DEBUG ((DEBUG_WARN, "[Mu] Keeping active xHCI, skipped duplicate host probe %u\n", mDuplicateHostProbes));
+    return EFI_ALREADY_STARTED;
+  }
+  return Status;
+}
+
+STATIC
+EFI_STATUS
+ProtectUsbHost (
+  VOID
+  )
+{
+  EFI_HANDLE                  *Handles;
+  EFI_DRIVER_BINDING_PROTOCOL *Binding;
+  EFI_LOADED_IMAGE_PROTOCOL   *Image;
+  EFI_DEVICE_PATH_PROTOCOL    *Node;
+  EFI_GUID                    *File;
+  EFI_STATUS                  Status;
+  UINTN                       Count;
+
+  if (mEmulationSupported != NULL) {
+    return EFI_SUCCESS;
+  }
+  Status = gBS->LocateHandleBuffer (ByProtocol, &gEfiDriverBindingProtocolGuid, NULL, &Count, &Handles);
+  if (EFI_ERROR (Status)) {
+    return Status;
+  }
+  for (UINTN Index = 0; (Index < Count) && (mEmulationSupported == NULL); Index++) {
+    if (EFI_ERROR (gBS->HandleProtocol (Handles[Index], &gEfiDriverBindingProtocolGuid, (VOID **)&Binding)) ||
+        (Binding->Supported == NULL) ||
+        EFI_ERROR (gBS->HandleProtocol (Binding->ImageHandle, &gEfiLoadedImageProtocolGuid, (VOID **)&Image)) ||
+        (Image->FilePath == NULL)) {
+      continue;
+    }
+    for (Node = Image->FilePath; !IsDevicePathEnd (Node); Node = NextDevicePathNode (Node)) {
+      File = EfiGetNameGuidFromFwVolDevicePathNode ((MEDIA_FW_VOL_FILEPATH_DEVICE_PATH *)Node);
+      if ((File != NULL) && CompareGuid (File, &mXhciEmulationFile)) {
+        mEmulationSupported = Binding->Supported;
+        Binding->Supported = SingleHostSupported;
+        break;
+      }
+    }
+  }
+  FreePool (Handles);
+  return (mEmulationSupported == NULL) ? EFI_NOT_FOUND : EFI_SUCCESS;
+}
+
+STATIC
+BOOLEAN
+UsbHostConnected (
+  VOID
+  )
+{
+  VOID *Host;
+
+  return !EFI_ERROR (gBS->LocateProtocol (&gEfiUsb2HcProtocolGuid, NULL, &Host));
+}
+
+STATIC
+VOID
+StartXhci (
+  IN BOOLEAN PreAttached
+  )
+{
+  MU_USB_PORT_STATUS Port = { 0 };
+  EFI_HANDLE         Pending;
+  BOOLEAN            Connected;
+  EFI_STATUS         Status;
+  VOID               *Host;
+  CHAR16             Message[80];
+
+  if (!mXhciDispatched) {
+    if (EFI_ERROR (GetUsbHostState (&Pending, &Connected)) || Connected) {
+      return;
+    }
+    MuBootLogWrite (L"USB dispatch XhciDxe");
+    Status = DispatchUsbDriver (&mXhciFile);
+    UnicodeSPrint (Message, sizeof (Message), L"USB XhciDxe result=%r", Status);
+    MuBootLogWrite (Message);
+    if (EFI_ERROR (Status)) {
+      return;
+    }
+    mXhciDispatched = TRUE;
+  }
+  if (!PreAttached) {
+    return;
+  }
+  MuBootLogWrite (L"USB connect cold xHCI");
+  if (EFI_ERROR (ReadUsbPartner (&Port)) || (Port.Role != 2) ||
+      (Port.Orientation != mInitialOrientation) || (Port.Sink != 0) ||
+      EFI_ERROR (GetUsbHostState (&Pending, &Connected)) || Connected) {
+    return;
+  }
+  if (Pending == NULL) {
+    MuBootLogWrite (L"USB xHCI waiting for PCI");
+    return;
+  }
+  Status = gBS->ConnectController (Pending, NULL, NULL, TRUE);
+  UnicodeSPrint (Message, sizeof (Message), L"USB cold xHCI connect=%r HC=%r", Status,
+                 gBS->HandleProtocol (Pending, &gEfiUsb2HcProtocolGuid, &Host));
+  MuBootLogWrite (Message);
+}
+
+STATIC
+BOOLEAN
+UsbHostReleased (
+  VOID
+  )
+{
+  EFI_HANDLE Pending;
+  BOOLEAN    Connected;
+
+  return !EFI_ERROR (GetUsbHostState (&Pending, &Connected)) && !Connected && (Pending == NULL);
+}
+
+STATIC
+VOID
+EFIAPI
+SampleUsbPartner (
+  IN EFI_EVENT Event,
+  IN VOID      *Context
+  )
+{
+  MU_USB_PORT_STATUS Port = { 0 };
+  EFI_STATUS         Status;
+
+  Status = ReadUsbPartner (&Port);
+  mUsbSamples[(!EFI_ERROR (Status) && (Port.Role <= 2)) ? Port.Role : 3]++;
+  if (!mDeferredPeripheralInit) {
+    return;
+  }
+  if (EFI_ERROR (Status) || !IsUsbDevicePartner (&Port) || !UsbHostReleased ()) {
+    mDeviceOrientation = 0;
+    return;
+  }
+  if ((Port.Orientation != mDeviceOrientation) || (Port.Sink != mDeviceSink)) {
+    mDeviceOrientation = Port.Orientation;
+    mDeviceSink = Port.Sink;
+    return;
+  }
+  mDeferredPeripheralInit = FALSE;
+  EfiEventGroupSignal (&gUsbControllerInitGuid);
 }
 
 STATIC
@@ -600,24 +848,50 @@ StartTypeCController (
   MU_USB_PORT_STATUS Port = { 0 };
   EFI_STATUS         Status;
   CHAR16             Message[96];
+  VOID               *Config;
 
+  Status = ProtectUsbHost ();
+  UnicodeSPrint (Message, sizeof (Message), L"USB single host guard=%r", Status);
+  MuBootLogWrite (Message);
+  if (EFI_ERROR (Status)) {
+    return;
+  }
+  MuBootLogWrite (L"USB sampling TypeC after GOP");
+  if (!StableUsbPartner (FALSE)) {
+    MuBootLogWrite (L"USB unstable TypeC: skipping controller startup");
+    return;
+  }
   UnicodeSPrint (Message, sizeof (Message), L"USB before dispatch Initial=%x CC=%u", mInitialRole, mInitialOrientation);
   MuBootLogWrite (Message);
-  if (UsbAdspPowerSafe ()) {
+  if (!mUsbConfigStarted && UsbAdspPowerSafe ()) {
     RequestUsbDualRole ();
   } else {
     MuBootLogWrite (L"USB ADSP skipped: power or role check");
   }
 
-  Status = DispatchUsbConfig ();
+  if ((mInitialRole != 2) && !mXhciDispatched) {
+    StartXhci (FALSE);
+  }
+  Status = gBS->LocateProtocol (&mUsbConfigGuid, NULL, &Config);
+  if (Status == EFI_NOT_FOUND) {
+    MuBootLogWrite (L"USB dispatch UsbConfigDxe");
+    Status = DispatchUsbDriver (&mUsbConfigFile);
+    if (!EFI_ERROR (Status)) {
+      Status = gBS->LocateProtocol (&mUsbConfigGuid, NULL, &Config);
+    }
+  }
   UnicodeSPrint (Message, sizeof (Message), L"USB dispatch result=%r", Status);
   MuBootLogWrite (Message);
   if (EFI_ERROR (Status)) {
     return;
   }
+  mUsbConfigStarted = TRUE;
   Status = ReadUsbPartner (&Port);
-  mDeferredPeripheralInit = EFI_ERROR (Status) || (mInitialRole == 2) ||
-                            ((Port.Role != 1) && !((Port.Role == 0) && (mInitialRole == 0) && UsbPortIsIdle ()));
+  mDeviceOrientation = 0;
+  mDeferredPeripheralInit = EFI_ERROR (Status) || (Port.Role != mInitialRole) ||
+                            (Port.Orientation != mInitialOrientation) ||
+                            !(IsUsbDevicePartner (&Port) || ((Port.Role == 0) && UsbPortIsIdle ())) ||
+                            !UsbHostReleased ();
   if (!mDeferredPeripheralInit) {
     MuBootLogWrite (L"USB peripheral init");
     EfiEventGroupSignal (&gUsbControllerInitGuid);
@@ -625,6 +899,52 @@ StartTypeCController (
   MuBootLogWrite (L"USB waiting for first poll");
   gBS->Stall (150000);
   MuBootLogWrite (L"USB first poll window passed");
+  if (mInitialRole == 2) {
+    MuBootLogWrite (L"USB cold hub waiting for source");
+    if (StableUsbPartner (TRUE)) {
+      StartXhci (TRUE);
+    } else {
+      MuBootLogWrite (L"USB source unstable: deferring xHCI");
+    }
+  }
+}
+
+STATIC
+VOID
+RetryUsbStorage (
+  VOID
+  )
+{
+  MU_USB_PORT_STATUS Port = { 0 };
+  EFI_HANDLE         Pending;
+  BOOLEAN            Connected;
+  BOOLEAN            Starting;
+
+  if (!FixedPcdGetBool (PcdUseUsbTypeCPartner) ||
+      EFI_ERROR (GetUsbHostState (&Pending, &Connected)) || Connected) {
+    return;
+  }
+
+  Starting = !mUsbConfigStarted || !mXhciDispatched;
+  if (!mUsbConfigStarted) {
+    StartTypeCController ();
+  } else if (mXhciDispatched && (EFI_ERROR (ReadUsbPartner (&Port)) || (Port.Role != 2))) {
+    return;
+  } else if (StableUsbPartner (FALSE)) {
+    if ((mInitialRole == 2) && StableUsbPartner (TRUE)) {
+      StartXhci (TRUE);
+    } else if (!mXhciDispatched && (mInitialRole == 0) && UsbPortIsIdle ()) {
+      StartXhci (FALSE);
+    }
+  }
+  if (!mUsbConfigStarted || !mXhciDispatched || EFI_ERROR (GetUsbHostState (&Pending, &Connected))) {
+    return;
+  }
+  if (Starting && (Connected || ((mInitialRole != 2) && (Pending == NULL)))) {
+    EfiBootManagerConnectAll ();
+    Connected = UsbHostConnected ();
+  }
+  MuBootLogWrite (Connected ? L"USB retry connected" : L"USB retry pending");
 }
 
 VOID
@@ -683,7 +1003,7 @@ PlatformBootManagerAfterConsole ()
   EfiBootManagerConnectAll ();
   Print (L"[Mu] ConnectAll (boot log) done\n");
   if (FixedPcdGetBool (PcdLogUsbDevices)) {
-    MuBootLogWrite (L"USB THP10 console connected");
+    MuBootLogWrite (L"USB THP13 console connected");
   }
 
   // Display Boot Logo
@@ -697,11 +1017,7 @@ PlatformBootManagerAfterConsole ()
   PrintLastBootStage ();
   SetBootStage (L"BootManagerAfterConsole");
   if (FixedPcdGetBool (PcdLogUsbDevices)) {
-    CHAR16 Message[64];
-
-    MuBootLogWrite (L"USB THP10");
-    UnicodeSPrint (Message, sizeof (Message), L"EFI IORT export=%r", MuBootLogSaveIort ());
-    MuBootLogWrite (Message);
+    MuBootLogWrite (L"USB THP13");
   }
   if (FixedPcdGetBool (PcdUseUsbTypeCPartner)) {
     EFI_EVENT SampleEvent;
@@ -719,6 +1035,10 @@ PlatformBootManagerAfterConsole ()
     }
   }
   if (FixedPcdGetBool (PcdLogUsbDevices)) {
+    CHAR16 Message[64];
+
+    UnicodeSPrint (Message, sizeof (Message), L"EFI IORT export=%r", MuBootLogSaveIort ());
+    MuBootLogWrite (Message);
     LogUsbDevices (NULL, NULL);
     Status = EfiCreateEventReadyToBootEx (TPL_CALLBACK, LogUsbDevices, NULL, &UsbReadyEvent);
     if (EFI_ERROR (Status)) {
@@ -794,10 +1114,16 @@ PlatformBootManagerPriorityBoot (IN OUT UINT16 **BootNext)
   }
 
   // Execute Boot Manager Load Option
+  RetryUsbStorage ();
+  if (FixedPcdGetBool (PcdUseUsbTypeCPartner) &&
+      (!mUsbConfigStarted || !mXhciDispatched || ((mInitialRole == 2) && !UsbHostConnected ()))) {
+    Print (L"[Mu] USB pending. Reconnect the hub and exit the menu to retry.\n");
+  }
   SetBootStage (L"EfiBootManagerBoot");
   EfiBootManagerBoot           (&LoadOption);
   Print (L"[Mu] BootManager menu returned: %r\n", LoadOption.Status);
   EfiBootManagerFreeLoadOption (&LoadOption);
+  RetryUsbStorage ();
 }
 
 VOID
@@ -849,6 +1175,7 @@ PlatformBootManagerUnableToBoot ()
   // Register the menu entries again and include currently attached USB media.
   MsBootOptionsLibRegisterDefaultBootOptions ();
   Print (L"[Mu] Default boot options registered\n");
+  RetryUsbStorage ();
   RegisterUsbBootOptions ();
 
   // Open the Boot Manager before trying removable media directly.
@@ -863,6 +1190,7 @@ PlatformBootManagerUnableToBoot ()
   }
 
   // Boot removable media directly if the menu was closed without booting.
+  RetryUsbStorage ();
   Status = BootFromUsbStorage ();
   if (!EFI_ERROR (Status)) {
     return;

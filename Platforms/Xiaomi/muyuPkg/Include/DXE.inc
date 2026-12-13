@@ -92,7 +92,11 @@
   INF Binaries/muyu/QcomPkg/Drivers/DDRInfoDxe/DDRInfoDxe.inf
   INF Binaries/muyu/QcomPkg/Drivers/UsbfnDwc3Dxe/UsbfnDwc3Dxe.inf
   INF Binaries/muyu/QcomPkg/Drivers/XhciPciEmulationDxe/XhciPciEmulationDxe.inf
-  INF Binaries/muyu/QcomPkg/Drivers/XhciDxe/XhciDxe.inf
+  FILE DRIVER = B7F50E91-A759-412C-ADE4-DCD03E7F7C28 {
+    SECTION DXE_DEPEX_EXP = { SOR TRUE }
+    SECTION PE32 = Binaries/muyu/QcomPkg/Drivers/XhciDxe/XhciDxe.efi
+    SECTION UI = "XhciDxe"
+  }
 
   INF MdeModulePkg/Bus/Usb/UsbBusDxe/UsbBusDxe.inf
   INF MdeModulePkg/Bus/Usb/UsbKbDxe/UsbKbDxe.inf

@@ -24,7 +24,11 @@
   BaseMemoryLib
   DebugLib
   MemoryAllocationLib
+  PcdLib
   UefiBootServicesTableLib
+
+[Pcd]
+  gSiliciumPkgTokenSpaceGuid.PcdRequirePeLogMarker
 
 [Protocols]
   gEfiAcpiSdtProtocolGuid
