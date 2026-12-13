@@ -15,6 +15,7 @@
 [Sources]
   BootManager.c
   PciDiagnostics.c
+  RadioDiagnostics.c
   UsbAdsp.c
   UsbUcsi.c
   KeyCallback.c
@@ -55,6 +56,7 @@
   gSiliciumPkgTokenSpaceGuid.PcdForceBootManager
   gSiliciumPkgTokenSpaceGuid.PcdLogUsbDevices
   gSiliciumPkgTokenSpaceGuid.PcdLogPciDiagnostics
+  gSiliciumPkgTokenSpaceGuid.PcdMuyuRadioDiagnostics
   gSiliciumPkgTokenSpaceGuid.PcdUseUsbTypeCPartner
   gSiliciumPkgTokenSpaceGuid.PcdUsbSpmiArbiterBase
   gSiliciumPkgTokenSpaceGuid.PcdUsbGlinkInterrupt

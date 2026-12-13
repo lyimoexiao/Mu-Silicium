@@ -212,7 +212,7 @@ if (@($listing -match '\[boot\]\\sources\\boot\.wim,').Count -ne 2 -or
 Invoke-WinpeTool dism @('/English', '/Mount-Image', "/ImageFile:$wim", '/Index:1', "/MountDir:$mount")
 try {
     $options = @('/English', "/Image:$mount", '/Add-Package')
-    foreach ($component in 'WMI','NetFx','Scripting','PowerShell','StorageWMI','FontSupport-ZH-CN') {
+    foreach ($component in 'WMI','NetFx','Scripting','PowerShell','StorageWMI','FontSupport-ZH-CN','RNDIS') {
         $options += "/PackagePath:$Arm64\WinPE_OCs\WinPE-$component.cab"
         $language = "$Arm64\WinPE_OCs\en-us\WinPE-${component}_en-us.cab"
         if (Test-Path -LiteralPath $language) { $options += "/PackagePath:$language" }

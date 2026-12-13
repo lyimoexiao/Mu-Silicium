@@ -6,13 +6,19 @@
 
 ## 实机检查顺序
 
-muyu 的 `PcdLogPciDiagnostics` 随 `PcdLogUsbDevices` 启用。EFI 在 BootMenu 和 ReadyToBoot 两次记录已安装的协议、ACPI 表长度和 GCD 描述符。诊断代码不访问 PCI 配置空间、控制器寄存器或时钟接口。`USB THP13` 标记沿用原有 USB 逻辑，新诊断以 `PCI Menu` 和 `PCI Ready` 两行区分。
+muyu 的 `PcdLogPciDiagnostics` 随 `PcdLogUsbDevices` 启用。EFI 在 BootMenu 和 ReadyToBoot 两次记录已安装的协议、ACPI 表长度和 GCD 描述符。THP15.1 实机两次都得到 `Root=0 Host=0 Enum=0 MCFG=0 IORT=0`。Ready 时唯一的 `PciIo` 句柄同时提供 USB 主控协议，PE 中 `PCI roots=0/0`，尚未发现 WLAN。`USB THP13` 标记沿用原有 USB 逻辑。
+
+THP16 在 muyu 启用 `PcdMuyuRadioDiagnostics`。仅在 GCD 确认 MMIO 覆盖、支持且启用 UC、可读、无已登记所有者时读取四个 GCC 投票字及 11 个 TLMM 引脚。`Radio Menu` 和 `Radio Ready` 中的 `FFFFFFFF` 表示无法确认。此路径不访问 PCI 配置空间、控制器或电源时序寄存器。它没有开启时钟、初始化 PHY、建立链路或安装 PCI 根桥。
+
+`Radio Ready GCD` 按页记录三个十六进制掩码。`MMIO` 表示完整覆盖，`UC` 表示满足上述缓存和读权限条件，`Owned` 表示有镜像或设备句柄。低六位依次对应 `0x01D01000` 起的六页 CRM，位 6–9 对应 `0x01D07000` 起的四页 SM。位 10 为 GCC `0x00152000`，位 11 为 GPIO 33 `0x0F121000`。掩码仅描述映射，不能证明供电、访问许可或所有权已转交。
 
 1. 在同一次启动的 `muyu-boot.log` 中比较 `Root`、`Host`、`Enum`、`Io`、`Clock`。它们分别统计 RootBridgeIo、HostBridgeResourceAllocation、PciEnumerationComplete、PciIo 和 Qualcomm Clock 协议句柄。`0` 表示未找到，`-1` 表示查询失败。`Root` 与 `Io` 各记录前四条路径。`UsbHc=Success` 表示同一句柄提供 USB 主控协议，可能来自 xHCI 仿真。仅凭 `Io` 非零无法判断 PCIe 已建链。
 2. `ACPI=Success` 表示已完成表头遍历。此时 `MCFG` 和 `IORT` 是表头声明的字节数，`0` 表示未找到。`PCI GCD Type/Owned` 按十六进制地址列出 PARF、PHY、DBI/ELBI、iATU、配置窗口和控制器状态区首地址的 GCD 类型及是否有分配者。`0` 为不存在，`3` 为 MMIO，`-1/-1` 为查询失败。首地址的描述符无法证明整个范围可访问或已供电。
 3. 在 `muyu-pe.log` 中比对 `PCI roots`、`MCFGBytes`、`IORTBytes`、`WLAN_ID`。根桥计数为已启动数和存在数。确认实际端点、板级 ID 和中断及 DMA 路由后再验证驱动绑定。`Configured services` 只检查注册表启动配置。当前诊断 PE 缺少 WiFiCx、NativeWifiP 和 WlanSvc，联网测试需要含这些组件的 ARM64 Windows。
 
 ## 独立验证
+
+`uefi/` 内的只读配置库复用既有地址规划与端点检查逻辑。运行 `python -B Resources/Drivers/muyu-radio/uefi/verify.py --emulate-arm64` 可对合成根桥和端点进行验证。实机尚无可处理失链或总线异常的配置访问后端，THP16 未接入该库。详见 `uefi/README.md`。
 
 在仓库根目录运行 `.\pe-work\radio\verify_pcie.ps1 -StockOnly`。此模式使用本地 LLVM、WDK、libfdt、iASL、`.venv`、原厂备份和参考资料，不访问 WIM、不下载驱动。省略此开关会走独立的历史候选包和 PE 依赖检查流程。两种模式均不构建 UART。
 
@@ -71,7 +77,7 @@ Microsoft Update Catalog ID 为 `d8265830-14dc-43bb-9a44-33e654974577`。CAB SHA
 
 1. 原厂 `Resources/DTBs/muyu.dts` 第 17075 行为 RC0，第 28617 行为 `cnss-kiwi`。主线 `sm8635-xiaomi-muyu.dts` 第 427、1320、1332、1347 行给出 PMU、根端口、端点与 PHY。`pe-work/uke-efi/Platforms/Xiaomi/ukePkg/Acpi/UkePeripherals.asl` 及 `pe-work/uke-latest/drivers/uke-wpss` 描述 WPSS/QCA6750。禁止使用其 HID、CE 中断和固件。`uke_rpmh_agg.c` 的 S3E 1900–2350 mV 超出本板范围。只参考多使用者投票及回滚设计。
 2. 原厂备份 `gcc-cliffs.ko` 和 `pinctrl-cliffs.ko` 复核 13 个相关分支、2 个复位和 7 个 GPIO 地址。复位偏移 `0x6B000`、`0x6C01C` 相对 GCC `0x00100000`。GDSC `0x16B004`、`0x16C000` 由 `0x15214C` 位 0、1 协调。PCIe 与 UART5 共用 GCC 投票字 `0x52008`，需要跨驱动仲裁。115 条 PHY 序列已离线检查范围和哈希，未执行。
-3. `MemoryMapLib.c` 的显式 NS_DEVICE 区域没有覆盖七段控制器资源，页对齐后六段。DBI `0x60000000` 长 `0xF1D`，与 ELBI `0x60000F20` 共页，iATU 位于 `0x60001000`。`MuyuPlanConfigRead` 只规划段 0、总线 0/1、devfn 0 的对齐访问，要求权限、资源和配置锁，端点额外检查链路、总线号及 iATU 快照。`0x60100000` 的 1 MiB 窗口只用 4 KiB CFG0，目标 `0x01000000`。不能直接发布线性 MCFG。非预取 MMIO 限定 `0x60300000–0x63FFFFFF`，未暴露 I/O 窗口。仍缺 Windows 配置访问后端。
+3. THP16 的 `MemoryMapLib.c` 已为 PARF、PHY、DBI/ELBI、iATU 和 CFG 添加 NS_DEVICE 映射。SM 和 CRM 仍需验证所有权。DBI `0x60000000` 长 `0xF1D`，与 ELBI `0x60000F20` 共页。直接发布以 `0x60000000` 为基址的线性 MCFG 会让 `00:00.1` 指向 `0x60001000` 的 iATU。`MuyuPlanConfigRead` 只规划段 0、总线 0/1、devfn 0 的对齐访问，要求权限、资源和配置锁，端点额外检查链路、总线号及 iATU 快照。`0x60100000` 的 1 MiB 窗口只用 4 KiB CFG0，目标 `0x01000000`。非预取 MMIO 限定 `0x60300000–0x63FFFFFF`，未暴露 I/O 窗口。仍缺 Windows 配置访问后端。
 4. MADT 有 ITS 0 `0x17140000`。两份原厂 XBL 配置的 `NAMEDNODE_PCIE0` 均为类型 1，6 条厂商映射，未见类型 2 根桥和类型 0 ITS 组。`IortDtDxe` 只修改 UFS 属性。USB 日志 `pe-work/thp12/usb-135752` 有 5 次 EFI IORT Not Found 和 10 次 PE 状态 1168，PCI 实例数为 0。实际系统需证明 RID `0x0000/0x0100` 分别映射到 APPS SMMU `0x15000000` 的 `0x1400/0x1401` 以及对应 ITS DeviceID。DTS 的 IOVA 池、IPA 地址均不可当成物理 MMIO 或新增 RAM 保留区。
 5. `MuyuPlanRoute` 按 CRC8 多项式 `0x07` 计算槽 `0x00/0x15`，端点 PARF `+0x2054` 预期 `0x01000100`。XBL 的厂商编码 `0x11400` 等仍需确认归属。IORT 和 ITS 路由只生成内存测试模板。`cnss_wlan_region` 为 4 MiB 对齐的 32 MiB 可复用池，固定 `wlan_msa_region` 已禁用，未增加内存保留。
 6. CESTA 相关的 `pcie_crm` 范围 `0x01D01000–0x01D06FFF`，GSI 280，涉及客户端 0/5、13 个状态机字、7 个分支和 PARF `+0x2C48` 的 CLKREQ。Windows 端还需确认控制权、供电回读、配置访问、DMA 和 MSI 路由，然后读取真实 VID/DID、REV、SUBSYS、链路与板级数据，评估原包的绑定和 D0、D3 恢复。当前离线结果不能作为上电或装载网卡的依据。

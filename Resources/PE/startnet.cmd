@@ -7,7 +7,7 @@ wpeinit
 wpeutil UpdateBootInfo
 call "%SystemRoot%\System32\muyu-pe-init.cmd" adk
 echo.
-echo Run muyu-pe-init check for ADSP, power, keys, RTC, thermal and lid diagnostics.
+echo Run muyu-pe-init check for radio pins, ADSP, power, keys, RTC, thermal and lid diagnostics.
 if exist X:\Muyu\Graphics\Adreno735\Adreno735.inf echo Run muyu-gpu-test for separate graphics test instructions.
 echo Run muyu-pe-init adk to repeat diagnostics after reconnecting the USB drive.
 echo Use muyu-pe-init off to log the shutdown request and turn off the tablet.

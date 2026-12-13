@@ -360,6 +360,12 @@ LogUsbDevices (
   if (FixedPcdGetBool (PcdLogPciDiagnostics)) {
     LogPciDiagnostics ((Event == NULL) ? L"Menu" : L"Ready");
   }
+  if (FixedPcdGetBool (PcdMuyuRadioDiagnostics)) {
+    LogRadioDiagnostics ((Event == NULL) ? L"Menu" : L"Ready");
+    if (Event != NULL) {
+      LogRadioMappings ();
+    }
+  }
 
   Status = gBS->LocateHandleBuffer (ByProtocol, &gEfiUsb2HcProtocolGuid, NULL, &Controllers, &Handles);
   if (EFI_ERROR (Status)) {

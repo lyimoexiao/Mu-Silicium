@@ -100,7 +100,12 @@ function ConvertTo-MuyuHallGpio([string]$Source) {
 ctx->PhysBase.QuadPart += MUYU_HALL_OFFSET;
                 ctx->MapLength = MUYU_HALL_LENGTH;
 '@)
-    $Source = $Source.Replace('UkeGpioDumpHwDiag(ctx);', 'UkeGpioWritePassiveDiag(L"MappedBase", ctx->PhysBase.LowPart);')
+    $Source = $Source.Replace('static NTSTATUS UkeGpioPrepareController',
+        [IO.File]::ReadAllText("$port\radio-pins.inc") + "`nstatic NTSTATUS UkeGpioPrepareController")
+    $Source = $Source.Replace('UkeGpioDumpHwDiag(ctx);', @'
+UkeGpioWritePassiveDiag(L"MappedBase", ctx->PhysBase.LowPart);
+    MuyuSnapshotRadioPins(ctx->PhysBase);
+'@)
     $Source = Set-MuyuSourceRegion $Source 'static NTSTATUS UkeGpioConnectIoPins' 'static NTSTATUS UkeGpioWriteGpioPinsUsingMask' ''
     $Source = Set-MuyuSourceRegion $Source 'static VOID UkeGpioTransferInterruptContext' 'static NTSTATUS UkeGpioQueryControllerBasicInformation' ([IO.File]::ReadAllText("$port\gpio-input.inc"))
     foreach ($callback in 'EnableInterrupt','DisableInterrupt','MaskInterrupts','ClearActiveInterrupts','UnmaskInterrupt','ReconfigureInterrupt','WriteGpioPinsUsingMask') {
@@ -108,7 +113,8 @@ ctx->PhysBase.QuadPart += MUYU_HALL_OFFSET;
     }
     $Source = Set-MuyuFunctionBody $Source UkeGpioQueryActiveInterrupts 'QueryActiveParameters->ActiveMask = 0; return STATUS_SUCCESS;'
     $Source = Set-MuyuFunctionBody $Source UkeGpioQueryEnabledInterrupts 'QueryEnabledParameters->EnabledMask = 0; return STATUS_SUCCESS;'
-    if ($Source.Contains('WRITE_REGISTER_') -or !$Source.Contains('ctx->MapLength = MUYU_HALL_LENGTH;')) {
+    if ($Source.Contains('WRITE_REGISTER_') -or !$Source.Contains('ctx->MapLength = MUYU_HALL_LENGTH;') -or
+        !$Source.Contains('MuyuSnapshotRadioPins(ctx->PhysBase);')) {
         throw 'Failed to restrict GPIO to firmware-configured inputs'
     }
     return $Source
@@ -240,7 +246,8 @@ if (!outTileOffset || physStart != UKE_TLMM_DIRECT_PHYS_BASE || physLength != 0x
     $inf = $inf.Replace('Uke Hall Sensor Driver Disk', 'muyu Hall Sensor Driver Disk').Replace('TLMM GPIO Controller', 'TLMM GPIO 99/100 (input only)')
     $inf = $inf -replace '(?m)^ProviderName\s*=.*$', 'ProviderName = "muyu WinPE"'
     $inf = $inf.Replace('NTarm64.10.0...16299', 'NTarm64.10.0...26100')
-    $inf = $inf -replace '(?m)^DriverVer\s*=.*$', 'DriverVer   = 12/13/2026,1.0.12.2'
+    $version = if ($component -eq 'gpio') { '1.0.12.3' } else { '1.0.12.2' }
+    $inf = $inf -replace '(?m)^DriverVer\s*=.*$', "DriverVer   = 12/13/2026,$version"
     if (!$inf.Contains("ACPI\$($spec.Hardware)") -or ([regex]::Matches($inf, 'ACPI\\')).Count -ne 1) { throw "Unexpected $component ACPI match" }
     [IO.File]::WriteAllText("$stage\$name.c", $main)
     [IO.File]::WriteAllText("$stage\$helper.c", $support)

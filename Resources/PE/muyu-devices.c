@@ -59,15 +59,17 @@ static DeviceGroup groups[] = {
     {L"AmpID",  L"ACPI\\MYUM0001\\", NULL},
     {L"ADSP",   L"ACPI\\MYUA0001\\", NULL},
     {L"GPU",    L"ACPI\\MYUG0735\\", NULL},
-    {L"WLAN",   wlan_prefix,            NULL},
+    {L"WLAN",   wlan_prefix,         NULL},
+    {L"BTH",    L"BTH\\",            NULL},
+    {L"RTL8153", L"USB\\VID_0BDA&PID_8153\\", NULL},
     {L"PCI",    L"PCI\\",            NULL},
     {L"VHF",    L"VHF\\HID_DEVICE_SYSTEM_VHF\\", NULL}
 };
 
 enum { device_columns = 4, device_rows = (_countof(groups) + device_columns - 1) / device_columns };
 
-static wchar_t report[6144];
-static wchar_t diagnostics[224];
+static wchar_t report[8192];
+static wchar_t diagnostics[256];
 static wchar_t ports[40];
 static HFONT font;
 static RECT work_area;
@@ -579,11 +581,11 @@ static void collect_diagnostics(void)
     BOOL test = GetFileAttributesW(L"X:\\Windows\\System32\\muyu-touch-test") != INVALID_FILE_ATTRIBUTES;
     if (fifo_test()) {
         swprintf(diagnostics, _countof(diagnostics),
-            L"THP15.1 %ls Touch=%ls %lu Active=%lums Max=%lums Long=%lu Swap=%lu Forced=%lu Bad=%lu HIDerr=%lu Ports=%ls DPI=%u FAT32=%ls",
+            L"THP16 %ls Touch=%ls %lu Active=%lums Max=%lums Gap=%lu Swap=%lu Forced=%lu Bad=%lu HIDerr=%lu Ports=%ls DPI=%u FAT32=%ls",
             spi_value(L"GpioSpi") ? L"GPIO SPI" : spi_value(L"DmaBlocked") ? L"DMA off" :
                 (spi_value(L"Mode") & 1) ? L"DMA" : spi,
             touch, touch_value(L"Stage"), (touch_value(L"ActiveUs") + 500) / 1000,
-            (touch_value(L"MaxActiveUs") + 500) / 1000, touch_value(L"FastMatches"),
+            (touch_value(L"MaxActiveUs") + 500) / 1000, touch_value(L"GapMatches"),
             touch_value(L"IdChanges"), touch_value(L"ForcedLifts"), touch_value(L"BadFrames"),
             touch_value(L"ReportErrors"), ports, GetDpiForSystem(), log);
         return;
@@ -640,6 +642,7 @@ static BOOL service_configured(const wchar_t *name)
 
 static void append_radio_info(unsigned roots, unsigned started, const wchar_t *wlan)
 {
+    const wchar_t *gpio = L"SYSTEM\\CurrentControlSet\\Services\\uke_gpio\\Parameters\\Diag";
     UINT mcfg = GetSystemFirmwareTable(0x41435049, 0x4746434d, NULL, 0);
     DWORD mcfg_error = mcfg ? 0 : GetLastError();
     UINT iort = GetSystemFirmwareTable(0x41435049, 0x54524f49, NULL, 0);
@@ -647,10 +650,41 @@ static void append_radio_info(unsigned roots, unsigned started, const wchar_t *w
     size_t used = wcslen(report);
     swprintf(report + used, _countof(report) - used,
         L"PCI roots=%u/%u MCFGBytes=%u MCFGError=%lu IORTBytes=%u IORTError=%lu WLAN_ID=%ls\r\n"
-        L"Configured services pci=%d NetAdapterCx=%d WiFiCx=%d NativeWifiP=%d WlanSvc=%d qcwlan=%d\r\n",
+        L"Configured services pci=%d NetAdapterCx=%d WiFiCx=%d NativeWifiP=%d WlanSvc=%d qcwlan=%d\r\n"
+        L"Configured services SerCx2=%d muyuuart10=%d BTHPORT=%d BTHUSB=%d bthserv=%d\r\n"
+        L"RadioPinValid=%03lX BtUartMuxMask=%lX WlanEnCtl=%08lX WlanEnIo=%08lX "
+        L"BtEnCtl=%08lX BtEnIo=%08lX PerstCtl=%08lX PerstIo=%08lX\r\n",
         started, roots, mcfg, mcfg_error, iort, iort_error, *wlan ? wlan : L"-",
         service_configured(L"pci"), service_configured(L"NetAdapterCx"), service_configured(L"WiFiCx"),
-        service_configured(L"NativeWifiP"), service_configured(L"WlanSvc"), service_configured(L"qcwlan"));
+        service_configured(L"NativeWifiP"), service_configured(L"WlanSvc"), service_configured(L"qcwlan"),
+        service_configured(L"SerCx2"), service_configured(L"muyuuart10"), service_configured(L"BTHPORT"),
+        service_configured(L"BTHUSB"), service_configured(L"bthserv"),
+        driver_value(gpio, L"RadioPinValid"), driver_value(gpio, L"BtUartMuxMask"),
+        driver_value(gpio, L"WlanEnCtl"), driver_value(gpio, L"WlanEnIo"),
+        driver_value(gpio, L"BtEnCtl"), driver_value(gpio, L"BtEnIo"),
+        driver_value(gpio, L"PerstCtl"), driver_value(gpio, L"PerstIo"));
+}
+
+static void append_spi_info(void)
+{
+    static const wchar_t *const fields[] = {
+        L"ProbeFrames", L"PayloadConfirmed", L"PayloadDrops", L"PayloadFallbacks", L"RejectMode", L"RejectTrial",
+        L"BarrierFrames", L"BarrierHeaders", L"BarrierLengths", L"BarrierBad",
+        L"OrderedFrames", L"OrderedHeaders", L"OrderedLengths", L"OrderedBad",
+        L"SlowFrames", L"SlowHeaders", L"SlowLengths", L"SlowBad",
+        L"FirstBadFrame", L"FirstBadMode", L"FirstBadUs", L"FirstBadBlockUs",
+        L"Bad4BF", L"Bad509", L"SlowBlocks", L"BadSlowBlock"
+    };
+    size_t used = wcslen(report);
+    for (size_t index = 0; index < _countof(fields); ++index) {
+        int length = swprintf(report + used, _countof(report) - used, L"%ls%ls=%lu",
+            index % 5 ? L" " : index ? L"\r\nGPIO SPI " : L"GPIO SPI ", fields[index], spi_value(fields[index]));
+        if (length < 0)
+            return;
+        used += length;
+    }
+    swprintf(report + used, _countof(report) - used, L" FirstBadWords=0x%lX FirstBadType=0x%lX FirstBadSum=0x%lX\r\n",
+        spi_value(L"FirstBadWords"), spi_value(L"FirstBadType"), spi_value(L"FirstBadSum"));
 }
 
 static void append_hardware_info(void)
@@ -792,6 +826,7 @@ static BOOL collect(BOOL include_details)
                 L"FastFrameUs=%lu Polls=%lu ActiveUs=%lu BadFrames=%lu WeakFrames=%lu Bridged=%lu ReportErrors=%lu\r\n"
                 L"MaxActiveUs=%lu FastMatches=%lu IdChanges=%lu LastChangeUs=%lu LastChangeDistance2=%lu "
                 L"EmptyLifts=%lu ForcedLifts=%lu PenFrames=%lu\r\n"
+                L"GapMatches=%lu OnsetRecoveries=%lu LastChangeFlags=0x%lX LastChangeStep2=%lu\r\n"
                 L"DmaIf=%08lX Mode=%08lX Loop=%08lX GeniStatus=%08lX DmaDebug=%08lX AfterReset=%08lX\r\n"
                 L"TxStatus=%08lX RxStatus=%08lX TxCount=%lu RxCount=%lu Length=%lu\r\n",
                 diagnostics, touch_value(L"Chip"), touch_value(L"Header"), touch_value(L"PollStatus"),
@@ -808,12 +843,16 @@ static BOOL collect(BOOL include_details)
                 touch_value(L"MaxActiveUs"), touch_value(L"FastMatches"), touch_value(L"IdChanges"),
                 touch_value(L"LastChangeUs"), touch_value(L"LastChangeDistance2"),
                 touch_value(L"EmptyLifts"), touch_value(L"ForcedLifts"), touch_value(L"PenFrames"),
+                touch_value(L"GapMatches"), touch_value(L"OnsetRecoveries"),
+                touch_value(L"LastChangeFlags"), touch_value(L"LastChangeStep2"),
                 spi_value(L"DmaIf"), spi_value(L"Mode"), spi_value(L"Loop"), spi_value(L"GeniStatus"),
                 spi_value(L"DmaDebug"), spi_value(L"AfterReset"), spi_value(L"TxStatus"),
                 spi_value(L"RxStatus"), spi_value(L"TxCount"), spi_value(L"RxCount"), spi_value(L"Length"));
         else
             swprintf(report + used, _countof(report) - used, L"%ls\r\n", diagnostics);
         append_hardware_info();
+        if (fifo_test())
+            append_spi_info();
         append_radio_info(roots, started_roots, wlan);
     }
     return TRUE;
@@ -854,7 +893,7 @@ static void finish_calibration(HWND window)
         used += length;
     }
     swprintf(report + used, _countof(report) - used,
-        L"THP15.1 CalCount=%lu Fit=%d Saved=%d Version=%d Q16=%d,%d,%d,%d,%d,%d\r\n",
+        L"THP16 CalCount=%lu Fit=%d Saved=%d Version=%d Q16=%d,%d,%d,%d,%d,%d\r\n",
         sample_count, valid, saved, mapping.version, mapping.horizontal[0], mapping.horizontal[1],
         mapping.horizontal[2], mapping.vertical[0], mapping.vertical[1], mapping.vertical[2]);
     save_snapshot();
@@ -955,7 +994,7 @@ static void start_calibration(HWND owner)
     type.lpszClassName = L"MuyuCalibration";
     if (!RegisterClassW(&type))
         return;
-    HWND window = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, type.lpszClassName, L"muyu THP15.1",
+    HWND window = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, type.lpszClassName, L"muyu THP16",
         WS_POPUP | WS_VISIBLE, 0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN),
         owner, NULL, type.hInstance, NULL);
     if (window)
@@ -976,7 +1015,8 @@ static LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM param, LPA
         if (collect(TRUE) && fifo_test() && saved_count < 16 && GetTickCount64() >= next_save &&
             touch_value(L"CalApplied") == 1) {
             DWORD events = touch_value(L"IdChanges") + touch_value(L"ForcedLifts") +
-                touch_value(L"ReportErrors") + (touch_value(L"FastMatches") != 0);
+                touch_value(L"ReportErrors") + (touch_value(L"FastMatches") != 0) +
+                (touch_value(L"GapMatches") != 0) + (spi_value(L"PayloadDrops") != 0);
             if (events != saved_events || (saved_count < 4 && (calibration_result || touch_value(L"ActiveUs")))) {
                 next_save = GetTickCount64() + 15000;
                 if (save_snapshot()) {

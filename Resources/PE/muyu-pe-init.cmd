@@ -79,7 +79,7 @@ reg query "HKLM\SYSTEM\CurrentControlSet\Enum\ACPI\MYUP0001" >nul 2>&1 || exit /
 call :destination
 set "LOG=%DEST%\muyu-shutdown.log"
 if /i "%DEST%"=="X:" echo USB log unavailable. Take a photo if shutdown fails.
->>"%LOG%" echo [%DATE% %TIME%] THP15.1 before shutdown
+>>"%LOG%" echo [%DATE% %TIME%] THP16 before shutdown
 "%SystemRoot%\System32\muyu-devices.exe" --report >>"%LOG%" 2>&1
 >>"%LOG%" echo [%DATE% %TIME%] Calling wpeutil shutdown
 echo Requesting shutdown. Keep the USB drive connected until power off.
@@ -101,7 +101,7 @@ if /i "%DEST%"=="X:" echo No unique diagnostic USB drive. Logs on X: are tempora
 echo Collecting passive ADSP and PMIC snapshots.
 call "%~f0" observe
 set "OBSERVE=!errorlevel!"
-echo Checking GPIO, Hall and TSENS.
+echo Checking GPIO, Wi-Fi and Bluetooth pins, Hall and TSENS.
 call "%SystemRoot%\System32\muyu-sensors.cmd" all
 set "SENSORS=!errorlevel!"
 call "%~f0" adk
@@ -123,7 +123,7 @@ set "ADSP_QUERY=skipped"
 set "SSC_QUERY=skipped"
 set "POWER=skipped"
 echo Logging to %LOG%
-echo ===== muyu THP15.1 %DATE% %TIME% =====>>"%LOG%"
+echo ===== muyu THP16 %DATE% %TIME% =====>>"%LOG%"
 call :observer MYUA0001 muyuadsp
 set "ADSP_LOAD=!errorlevel!"
 if "%ADSP_LOAD%"=="0" (

@@ -16,6 +16,7 @@ $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot\muyu_catalog.ps1"
 $toolchain = Get-MuyuKmdfToolchain -Linker $Linker
 $version = '10.0.26100.0'
+$driverVersion = '2.18.4.5'
 $checkout = '72450021b60d7e5e748636610caaa2d409ac88fc'
 if ((git -C $Reference rev-parse HEAD) -ne $checkout -or
     (git -C $Reference status --porcelain --untracked-files=all)) {
@@ -78,11 +79,23 @@ static inline int MuyuMdpOffsetValid(uint32_t offset)
 }
 '@)
 [IO.File]::WriteAllText("$output\source\mdp_scanout.h", $scanout)
+function Set-MuyuRenderDdiBody([string]$Code, [string]$Name, [string]$Body) {
+    $pattern = "(?ms)^static (?:NTSTATUS |VOID )(?:APIENTRY )?$Name\([^;{}]*\)\n\{\n(?<body>.*?)^\}"
+    $definitions = [regex]::Matches($Code, $pattern)
+    if ($definitions.Count -ne 1) { throw "Unexpected display DDI $Name" }
+    $bodySpan = $definitions[0].Groups['body']
+    return $Code.Remove($bodySpan.Index, $bodySpan.Length).Insert($bodySpan.Index, $Body + "`n")
+}
+
 foreach ($unit in Get-ChildItem -LiteralPath "$Reference\src" -File) {
     $text = [IO.File]::ReadAllText($unit.FullName)
     $text = $text.Replace('Adreno 732', 'Adreno 735').Replace('Adreno732.sys', 'Adreno735.sys')
     $text = $text.Replace('A732.1000.0001', 'A735.1000.0001').Replace('UKE_A732_GPU_ID         732ULL', 'UKE_A732_GPU_ID         735ULL')
     $text = $text.Replace('SM7675 / uke', 'SM8635 / muyu').Replace('ADRENO732_3D','ADRENO735_3D')
+    if ($unit.Name -eq 'adreno732.rc') {
+        $text = $text.Replace('2,18,4,3', $driverVersion.Replace('.', ',')).Replace('2.18.4.3', $driverVersion)
+        $text = $text.Replace('Kernel-Mode Display & 3D Driver', 'Render-Only 3D Driver')
+    }
     if ($unit.Name -eq 'hw.c') {
         $text = $text.Replace('static BOOLEAN g_DisableHw3D = FALSE;', 'static BOOLEAN g_DisableHw3D = TRUE;')
         $text = $text.Replace('MmMapIoSpaceEx(a, sz, PAGE_READWRITE | PAGE_NOCACHE);', @'
@@ -136,6 +149,57 @@ if (ehSz == 0 || hSz == 0 || ehSz > zapLen || hOff > zapLen || hSz > zapLen - hO
 '@
         if (!$text.Contains($old)) { throw 'Unexpected one-shot 3D policy' }
         $text = $text.Replace($old, $replacement)
+        $begin = $text.IndexOf('    st = DispStart(&a->Dxgk, a->DpuLine);')
+        $end = $text.IndexOf('    LogFlush();', $begin)
+        if ($begin -lt 0 -or $end -le $begin -or !$text.Substring($begin,$end-$begin).Contains('*NumChildren = 2;')) {
+            throw 'Unexpected display start sequence'
+        }
+        $text = $text.Substring(0,$begin) + @'
+    *NumSources = 0;
+    *NumChildren = 0;
+    a->Started = TRUE;
+    LogPrint("StartDevice: Adreno 735 WDDM 2.7 render-only NumSources=0 NumChildren=0 POST=untouched disable3d=%u\n",
+             HwIsDisableHw3D() ? 1u : 0u);
+'@ + "`n" + $text.Substring($end)
+        $text = $text.Replace('    DispStop();', '').Replace('return dualLine && DispVblankIsr();', 'return FALSE;')
+        $text = Set-MuyuRenderDdiBody $text 'TgSetPowerState' @'
+    if (Uid == DISPLAY_ADAPTER_HW_ID && Ctx != NULL && ((A740_ADAPTER *)Ctx)->Started && HwReady()) {
+        EngNotifyFState(Ps == PowerDeviceD0 ? 0u : 2u);
+    }
+    return STATUS_SUCCESS;
+'@
+        $text = Set-MuyuRenderDdiBody $text 'TgQueryChildRelations' @'
+    if (Size && !Rel) return STATUS_INVALID_PARAMETER;
+    if (Size) RtlZeroMemory(Rel, Size);
+    return STATUS_SUCCESS;
+'@
+        $text = Set-MuyuRenderDdiBody $text 'TgIsSupportedVidPn' @'
+    if (!A) return STATUS_INVALID_PARAMETER;
+    A->IsVidPnSupported = (A->hDesiredVidPn == NULL);
+    return STATUS_SUCCESS;
+'@
+        $text = Set-MuyuRenderDdiBody $text 'TgStopDeviceAndReleasePostDisplayOwnership' @'
+    if (Info) RtlZeroMemory(Info, sizeof(*Info));
+    return TgStopDevice(Ctx);
+'@
+        $text = Set-MuyuRenderDdiBody $text 'TgSystemDisplayWrite' '    return;'
+        foreach ($name in 'QueryInterface','QueryChildStatus','QueryDeviceDescriptor','SystemDisplayEnable',
+                          'RecommendFunctionalVidPn','RecommendVidPnTopology','RecommendMonitorModes',
+                          'EnumVidPnCofuncModality','CommitVidPn','SetVidPnSourceAddress','SetVidPnSourceVisibility',
+                          'UpdateActiveVidPnPresentPath','GetScanLine','QueryVidPnHWCapability','UpdateMonitorLinkInfo',
+                          'DisplayDetectControl','QueryConnectionChange','GetMultiPlaneOverlayCaps','GetPostCompositionCaps',
+                          'CheckMultiPlaneOverlaySupport3','SetVidPnSourceAddressWithMultiPlaneOverlay3') {
+            $text = Set-MuyuRenderDdiBody $text "Tg$name" '    return STATUS_NOT_SUPPORTED;'
+        }
+        $text = $text -replace '(?m)^ +DispVsyncEnable(?:Source)?\([^\n]+;', '        return STATUS_NOT_SUPPORTED;'
+        $text = $text -replace '(?m)^ +c->(?:SupportSmoothRotation|SupportDirectFlip|SupportMultiPlaneOverlay(?:ImmediateFlip)?|MaxOverlayPlanes|GammaRampCaps\.\w+|FlipCaps\.\w+|MaxQueued(?:MultiPlaneOverlay)?FlipOnVSync|MaxQueuedMultiPlaneOverlayFlipVSync|MemoryManagementCaps\.SectionBackedPrimary) = [^\n]+\n', ''
+        $text = $text.Replace('c->MiscCaps.IndependentVidPnVSyncControl = 1u;', 'c->MiscCaps.IndependentVidPnVSyncControl = 0u;')
+        $text = $text.Replace('d[0].Flags.DirectFlip = TRUE;', 'd[0].Flags.DirectFlip = FALSE;')
+        if ($text -match 'Disp(Start|Stop|VblankIsr|VsyncEnable|QueryInterface|SetPowerState|GetPostInfo|System|Commit)|SupportDirectFlip = TRUE|Flags\.DirectFlip = TRUE|SupportMultiPlaneOverlay = TRUE' -or
+            !$text.Contains('HwIsr(&queueDpc, dualLine)') -or !$text.Contains('c->MemoryManagementCaps.GpuMmuSupported = 1;') -or
+            !$text.Contains('c->PresentationCaps.NoScreenToScreenBlt = 1;') -or !$text.Contains('st = EngStart(FenceDone, a);')) {
+            throw 'Unexpected render-only DDI or GPU interrupt policy'
+        }
     }
     if ($unit.Name -eq 'log.c') {
         $text = $text.Replace('\\??\\C:\\Users\\Public\\adreno732', '\\SystemRoot\\Temp\\adreno735')
@@ -341,13 +405,30 @@ static BOOLEAN DispSetupMdssSmmuBypass(VOID)
     }
     [IO.File]::WriteAllText("$source\$($unit.Name)", $text)
 }
+[IO.File]::WriteAllText("$source\muyu_render.c", @'
+#include "adreno740.h"
+
+VOID DispScanoutLock(VOID) {}
+VOID DispScanoutUnlock(VOID) {}
+VOID DispScanoutWork(VOID) {}
+VOID DispAllocDestroyed(A740_ALLOCATION *allocation) {}
+VOID DispLogMpoState(VOID) {}
+VOID DispPresentRects(A740_ALLOCATION *dst, const UCHAR *pixels, const RECT *rects, ULONG count) {}
+UINT DispGetSourceRefreshHz(UINT sourceId) { return 0u; }
+VOID DispWaitBoNotScanning(A740_BO *buffer, ULONG timeout, BOOLEAN skip) {}
+BOOLEAN DispIsOwnerAsidScanning(USHORT asid) { return FALSE; }
+BOOLEAN DispMdssSmmuStage1Active(VOID) { return FALSE; }
+VOID DispMdssUnmapIova(ULONG iova) {}
+BOOLEAN DispNeedsContiguousScanout(SIZE_T size, BOOLEAN hint, BOOLEAN seen, BOOLEAN critical) { return FALSE; }
+BOOLEAN DispNeedsWcScanout(SIZE_T size, BOOLEAN hint, BOOLEAN seen, BOOLEAN critical) { return FALSE; }
+'@)
 $headers = "$Wdk\Include\$version\km"
 $flags = @('--target=aarch64-pc-windows-msvc','/nologo','/c','/kernel','/std:c11','/GS','/Gy','/Zl','/O2','/guard:cf',
     '/D_ARM64_=1','/DARM64=1','/DWINNT=1','/D_KERNEL_MODE','/D_WIN32_WINNT=0x0A00','/DNTDDI_VERSION=0x0A00000F',
     '/DADRENO_TARGET_UKE=1','/DPOOL_ZERO_DOWN_LEVEL_SUPPORT=1','/D_NO_CRT_STDIO_INLINE',
     "/I$source","/I$output\source","/imsvc$headers","/imsvc$headers\crt",
     "/imsvc$Wdk\Include\$version\shared","/imsvc$Sdk\Include\$version\shared","/imsvc$Sdk\Include\$version\ucrt",'-Wno-invalid-token-paste')
-$objects = foreach ($unit in 'a740_sched','ddi','disp','disp_mpo','dp','eng','hw','log','msm') {
+$objects = foreach ($unit in 'a740_sched','ddi','muyu_render','eng','hw','log','msm') {
     & "$LlvmBin\clang-cl.exe" @flags "/Fo$output\$unit.obj" "$source\$unit.c" | Out-Host
     if ($LASTEXITCODE) { throw "Compilation failed for $unit" }
     "$output\$unit.obj"
@@ -363,6 +444,16 @@ $libraries = foreach ($name in 'ntoskrnl','hal','libcntpr','bufferoverflowfastfa
     /release /opt:ref /opt:icf /integritycheck /guard:cf /dynamicbase /nxcompat "/out:$output\Adreno735.sys" `
     @objects "$output\smc_arm64.obj" "$output\adreno735.res" @libraries
 if ($LASTEXITCODE) { throw 'Adreno735.sys link failed' }
+$metadata = (Get-Item -LiteralPath "$output\Adreno735.sys").VersionInfo
+if ($metadata.FileVersion -ne $driverVersion -or $metadata.ProductVersion -ne $driverVersion -or
+    $metadata.FileDescription -notlike '*Render-Only*') {
+    throw 'Unexpected Adreno735 resource version or driver description'
+}
+$imageText = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes("$output\Adreno735.sys"))
+if (!$imageText.Contains('render-only NumSources=0 NumChildren=0 POST=untouched') -or
+    $imageText -match 'AcquirePostDisplayOwnership|disp: DPU9|disp: QueryDeviceDescriptor|disp: started |disp: CommitVidPn') {
+    throw 'Expected a render-only Adreno735.sys without a display backend'
+}
 Get-FileHash "$output\Adreno735.sys"
 
 if ($Zig) {
@@ -444,7 +535,7 @@ if ($UserDrivers) {
     if ($driverVer.Count -ne 1 -or $driverVer[0].Value -cne 'DriverVer   = 12/12/2026,2.18.4.3') {
         throw 'Unexpected upstream GPU INF DriverVer'
     }
-    $inf = $inf.Replace($driverVer[0].Value, 'DriverVer   = 12/13/2026,2.18.4.4')
+    $inf = $inf.Replace($driverVer[0].Value, "DriverVer   = 12/13/2026,$driverVersion")
     $inf = $inf.Replace("`n%Desc%=Adreno732_Inst,ACPI\UKE0732", '').Replace('QCOM0732','MYUG0735')
     $inf = $inf.Replace('Adreno732','Adreno735').Replace('Adreno 732','Adreno 735').Replace('A732.','A735.')
     $inf = $inf.Replace('Provider="Uke"', 'Provider="muyu development"')

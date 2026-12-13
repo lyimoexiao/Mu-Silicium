@@ -5,9 +5,9 @@
 | 包 | ACPI 枚举 | 资源 | 集成条件 |
 | --- | --- | --- | --- |
 | `muyuuart5` | 已有 `URT5`，`ACPI\QCOM0616\5` | `0x00A94000`，长度 `0x4000`，GSI 390，GPIO 22/23 | 单独手动验证。先确认调试器及固件均已释放 UART5 |
-| `muyuuart10` | 独立片段中的 `UR10`，`ACPI\MYUU0010` | `0x00888000`，长度 `0x4000`，GSI 616，GPIO 40–43 | 等待 UART10 节点、外部电源和管脚所有者。仅提供串口总线，不注册 COM 接口或蓝牙功能设备 |
+| `muyuuart10` | 主 DSDT 中的 `UR10`，`ACPI\MYUU0010\a` | `0x00888000`，长度 `0x4000`，GSI 616，GPIO 40–43 | 先核实外部供电、时钟与管脚所有者。只提供串口总线，不注册 COM 接口或蓝牙功能设备 |
 
-`MYUU0010` 是此板专用驱动和可选节点共同使用的硬件 ID。没有 `_CID`、第三方蓝牙 ID、固定蓝牙地址或强制匹配。`pe-work/radio/radio.asl` 放在 `\_SB` 范围内，未写入主 DSDT。原厂 UART10 的 GPIO 43 还是唤醒源，当前驱动只支持常规 GIC 中断，未声明唤醒。
+`MYUU0010` 是此板 UART10 的硬件 ID。主 DSDT 已包含 `\_SB.UR10`。不要重复安装早期 `radio.asl` 片段，也不要让第二个设备同时占用串口的 MMIO 和中断。原厂 UART10 的 GPIO 43 还是唤醒源，当前驱动只支持常规 GIC 中断，未声明唤醒。
 
 ## 可复现构建
 
@@ -42,7 +42,9 @@ UART5 和 SPI4 共享物理地址 `0x00152008` 的投票字。UART5 需要 `0x08
 
 每端口验证了 32 个投票位、8192 种引脚状态、16384 种 FIFO 组合和 37 个 D0/中断模拟场景，涵盖 SPI4 独立切换、共享票消失、分支缺失、引脚改配、DMA/GSI 接管、重复释放和 D0 重入。检查了 ARM64、KMDF 1.33、SerCx 2.0、未签名 SYS/CAT、目录成员摘要以及原包和 `radio.asl` 的固定哈希。
 
-此前的 `pe-work/thp12/usb-135752/muyu-inventory.log` 记录了 `ACPI\QCOM0616\5` 的 Code 28，`muyu-pe.log` 显示 `UART 0/1`。当前记录中没有 `PCI\` 实例。此前检查的离线 PE 副本中有 `SerCx2.sys` 且服务存在。本次没有修改或重验 PE。
+THP15.1 的 `muyu-inventory.log` 中反复出现 `ACPI\MYUU0010\a` 和 Code 28。Windows 已枚举 UART10，尚未绑定串口驱动。THP16 的 `X:\Drivers` 包含两个手动串口包，系统中有 `SerCx2.sys`。当前缺少蓝牙客户端连接和实现固件加载、HCI 收发及电源管理的传输驱动。下一步需要由客户端用 `UartSerialBusV2` 引用 `\_SB.UR10`，并在完成芯片识别和传输验证后接入 BTHX。
+
+先在新启动的 THP16 PE 中执行 `muyu-pe-init check`。它不会加载 UART 或切换无线电源。核对 GPIO 本次启动是否成功，再检查 `RadioPinValid` 的位 3–6 和 `BtUartMuxMask`。前者应包含 `0x078`，后者应为 `0xF`。`muyu-sensors.log` 中的 `BtEnCtl/BtEnIo` 和 `BtSwCtl/BtSwIo` 分别对应 156 和 80。与 `muyu-boot.log` 中的 `Radio Menu`、`Radio Ready` 比较。EFI 的 `GCC +10` 是十六进制偏移，UART10 需要其中的 `0x4F`。全一读数无效。原厂曾出现蓝牙 IPA 电压请求失败，未核实共享供电前保持电源操作关闭。
 
 后续集成时先在 PE 中单独载入签名后的 UART5 包。下列命令仅供目标 PE 诊断，假设包已放入 `X:\Drivers\muyuuart5`。不能从主机运行。
 

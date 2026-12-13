@@ -4,43 +4,61 @@
 #include <initguid.h>
 #include <d3d11.h>
 #include <stdio.h>
+#include <string.h>
 #include <wchar.h>
 
 typedef HRESULT (WINAPI *CreateFactory)(REFIID, void **);
 
 #ifndef MUYU_HOST_CONTROL
-static BOOL check_panel(IDXGIAdapter1 *adapter)
+static BOOL check_panel(void)
 {
-    HRESULT status = DXGI_ERROR_NOT_FOUND;
+    DISPLAY_DEVICEW last = {0};
+    DWORD orientation = DMDO_DEFAULT, frequency = 0;
+    const DWORD required = DISPLAY_DEVICE_PRIMARY_DEVICE | DISPLAY_DEVICE_ATTACHED_TO_DESKTOP;
     unsigned stable = 0;
     for (unsigned attempt = 0; attempt < 21; ++attempt) {
-        IDXGIOutput *output = NULL;
-        DXGI_OUTPUT_DESC descriptor = {0};
+        DISPLAY_DEVICEW display = {0};
         DEVMODEW mode = {0};
+        display.cb = sizeof(display);
         mode.dmSize = sizeof(mode);
-        status = IDXGIAdapter1_EnumOutputs(adapter, 0, &output);
-        if (SUCCEEDED(status)) {
-            status = IDXGIOutput_GetDesc(output, &descriptor);
-            IDXGIOutput_Release(output);
+        BOOL primary = FALSE;
+        for (DWORD index = 0; EnumDisplayDevicesW(NULL, index, &display, 0); ++index) {
+            if ((display.StateFlags & required) == required &&
+                !(display.StateFlags & (DISPLAY_DEVICE_MIRRORING_DRIVER | DISPLAY_DEVICE_REMOTE))) {
+                primary = TRUE;
+                break;
+            }
         }
-        if (SUCCEEDED(status) && descriptor.AttachedToDesktop &&
-            EnumDisplaySettingsW(descriptor.DeviceName, ENUM_CURRENT_SETTINGS, &mode)) {
+        if (primary && display.DeviceName[0] && EnumDisplaySettingsW(display.DeviceName, ENUM_CURRENT_SETTINGS, &mode)) {
             BOOL rotated = mode.dmDisplayOrientation == DMDO_90 || mode.dmDisplayOrientation == DMDO_270;
-            BOOL native = mode.dmPelsWidth == (rotated ? 2136u : 3200u) &&
+            BOOL basic = !_wcsicmp(display.DeviceString, L"Microsoft Basic Display Driver") ||
+                         !_wcsicmp(display.DeviceString, L"Microsoft Basic Display Adapter") ||
+                         !_wcsnicmp(display.DeviceID, L"ROOT\\BasicDisplay\\", 18);
+            DWORD dimensions = DM_PELSWIDTH | DM_PELSHEIGHT;
+            BOOL native = basic && (mode.dmFields & dimensions) == dimensions && mode.dmDisplayOrientation <= DMDO_270 &&
+                          mode.dmPelsWidth == (rotated ? 2136u : 3200u) &&
                           mode.dmPelsHeight == (rotated ? 3200u : 2136u);
-            wprintf(L"Panel %ls %lux%lu %luHz orientation=%lu elapsed=%ums\n", descriptor.DeviceName,
-                    mode.dmPelsWidth, mode.dmPelsHeight, mode.dmDisplayFrequency, mode.dmDisplayOrientation,
-                    attempt * 250);
+            wprintf(L"Panel %ls adapter=%ls id=%ls %lux%lu %luHz orientation=%lu basic=%d elapsed=%ums\n",
+                    display.DeviceName, display.DeviceString, display.DeviceID, mode.dmPelsWidth, mode.dmPelsHeight,
+                    mode.dmDisplayFrequency, mode.dmDisplayOrientation, basic, attempt * 250);
+            if (wcscmp(last.DeviceName, display.DeviceName) || wcscmp(last.DeviceID, display.DeviceID) ||
+                wcscmp(last.DeviceString, display.DeviceString) || orientation != mode.dmDisplayOrientation ||
+                frequency != mode.dmDisplayFrequency)
+                stable = 0;
+            last = display;
+            orientation = mode.dmDisplayOrientation;
+            frequency = mode.dmDisplayFrequency;
             stable = native ? stable + 1 : 0;
             if (stable == 3)
                 return TRUE;
         } else {
+            wprintf(L"Panel primary=%d mode unavailable elapsed=%ums\n", primary, attempt * 250);
             stable = 0;
         }
         if (attempt < 20)
             Sleep(250);
     }
-    wprintf(L"Native panel mode unconfirmed, output HRESULT=%08lx\n", (DWORD)status);
+    wprintf(L"Native panel mode on Microsoft Basic Display unconfirmed\n");
     return FALSE;
 }
 #endif
@@ -98,8 +116,14 @@ finish:
     return status;
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
+#ifndef MUYU_HOST_CONTROL
+    if (argc == 2 && !strcmp(argv[1], "--panel"))
+        return check_panel() ? 0 : 4;
+    if (argc != 1)
+        return 2;
+#endif
     HMODULE dxgi = LoadLibraryExW(L"dxgi.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
     HMODULE runtime = LoadLibraryExW(L"d3d11.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
     if (!dxgi || !runtime) {
@@ -144,7 +168,7 @@ int main(void)
     status = check_surface(device, context);
 #ifndef MUYU_HOST_CONTROL
     if (SUCCEEDED(status)) {
-        panel = check_panel(adapter);
+        panel = check_panel();
         wprintf(L"Native panel %ls\n", panel ? L"PASS" : L"UNCONFIRMED");
         status = ID3D11Device_GetDeviceRemovedReason(device);
     }

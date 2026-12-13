@@ -25,7 +25,7 @@ set "TSENS=%SVC%\uke_tsens\Parameters\Diag"
 set "HALL=%SVC%\uke_hall\Parameters"
 set "RESULT=0"
 echo Sensor diagnostics %MODE% - %LOG%
->>"%LOG%" echo ===== muyu 1.0.12.2 %MODE% %DATE% %TIME% =====
+>>"%LOG%" echo ===== muyu THP16 %MODE% %DATE% %TIME% =====
 if /i "%DEST%"=="X:" echo No marked PE USB volume. Logs on X: disappear at shutdown.
 call :snapshot before
 if /i "%MODE%"=="status" goto finish
@@ -149,7 +149,9 @@ if not exist "%INF%" (
   >>"%LOG%" echo Missing %INF%
   exit /b 1
 )
-find "DriverVer   = 12/13/2026,1.0.12.2" "%INF%" >nul || (
+set "VERSION=1.0.12.2"
+if /i "%~2"=="uke_gpio" set "VERSION=1.0.12.3"
+find "DriverVer   = 12/13/2026,%VERSION%" "%INF%" >nul || (
   >>"%LOG%" echo Wrong driver version in %INF%
   exit /b 1
 )

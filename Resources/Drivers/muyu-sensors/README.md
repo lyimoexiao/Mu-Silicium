@@ -1,14 +1,27 @@
 # muyu ARM64 WinPE sensor diagnostics
 
-Version `1.0.12.2` targets the English ARM64 Windows PE 26100 image. All three packages are demand-start diagnostic drivers. Actual hardware sampling, the ACPI dependency transition and operation across power transitions remain unverified.
+THP16 uses `uke_gpio` version `1.0.12.3` and Hall and TSENS version `1.0.12.2` on English ARM64 Windows PE 26100. All three packages are demand-start diagnostics. THP15.1 reported two Hall inputs and 35 TSENS channels. Operation across power transitions remains unverified.
 
 | Package | Sole ACPI match | Measurement and scope |
 | --- | --- | --- |
-| `uke_gpio` | `QCOM050D` | GPIOClx input provider for TLMM 99/100 only. Requires the existing `0x0F100000` resource of length `0x300000` and controller interrupt. Maps only `0x0F163000` and `0x0F164000` read-only. Refuses output, pin remux, pull changes and interrupt routing. |
+| `uke_gpio` | `QCOM050D` | GPIOClx input provider for TLMM 99/100 only. Requires the existing `0x0F100000` resource of length `0x300000` and controller interrupt. Retains only `0x0F163000` and `0x0F164000` read-only. Refuses output, pin remux, pull changes and interrupt routing. |
 | `uke_hall` | `MYUH0001` | Two distinct GPIO input connections in lid, tablet order. Active-low polling, debounce and VHF HID telemetry. Native lid events, sleep requests and changes to Windows slate mode are disabled during diagnosis. |
 | `uke_tsens` | `MYUT0002` | Read-only TSENS v2 sampling for 14 + 16 + 5 channels. Checks the six `0x1ff` resources and their addresses before any reads. No thermal throttling, trip programming or controller enable writes. |
 
 The GIO0, HALL and TSEN resources in the current compiled DSDT agree with `Resources/DTBs/muyu.dts`. Keep `_DEP` and both input-only `GpioIo` descriptors. The 10 reports from `usb-135752` show Code 28 on GPIO and TSENS, no Hall devnode and no sensor install in the captured SetupAPI log. The PE builder copies the three packages, while its normal ADK startup path only binds SPI and touch. A deferred Hall devnode is consistent with the GPIO dependency. The reason for its absence remains unconfirmed until GPIO starts. The reference Qualcomm inbox `qcgpio_i.inf` targets `QCOMFFEB`, which does not match this controller.
+
+## Radio snapshot
+
+When preparing the GPIO controller, `radio-pins.inc` maps each of pins
+33, 34, 35, 40–43, 80, 81, 118 and 156 temporarily with read-only,
+uncached access. The driver samples control, data and control again,
+then unmaps the window. `RadioPinValid` follows that pin order from bit 0.
+`0x7FF` means all eleven readings succeeded. `BtUartMuxMask=0xF`
+requires four valid pins with UART10 function 1 and local ownership.
+These values describe a single preparation attempt. On a failed restart
+the previous snapshot can remain in the registry. Use a fresh PE boot,
+verify GPIO started and check `PrepStatus` and the validity bits before
+interpreting pin levels. GPIO levels alone cannot establish supply voltage.
 
 ## Packaging
 

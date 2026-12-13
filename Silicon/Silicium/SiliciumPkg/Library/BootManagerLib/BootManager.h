@@ -25,4 +25,10 @@ StartUsbAdsp (VOID);
 VOID
 LogPciDiagnostics (IN CONST CHAR16 *Phase);
 
+VOID
+LogRadioDiagnostics (IN CONST CHAR16 *Phase);
+
+VOID
+LogRadioMappings (VOID);
+
 #endif /* _PLATFORM_BOOT_MANAGER_H_ */

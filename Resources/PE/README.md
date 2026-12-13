@@ -1,6 +1,6 @@
 # muyu ARM64 diagnostic WinPE
 
-THP15.1 starts from the Microsoft ARM64 ADK WinPE 26100 image for a FAT32
+THP16 starts from the Microsoft ARM64 ADK WinPE 26100 image for a FAT32
 USB drive. It works independently of the tablet's Android partitions.
 Use an empty local output directory for each build. Keep stock firmware,
 personal calibration, signing keys and Windows images outside Git.
@@ -13,7 +13,7 @@ scripts verify the original byte digests.
 
 | Local path | GitHub repository | Tested commit |
 | --- | --- | --- |
-| `drivers/muyu-touch` | `lyimoexiao/nt36532e_win` | `e884bc94488513ae2a77297e184fc2670bb82f7d` |
+| `drivers/muyu-touch` | `lyimoexiao/nt36532e_win` | `3bb6021181cec855bc30ac2a4f4ed25a56670d88` |
 | `pe-work/uke-ref` | `MuxYang/uke-woa-repository` | `7051f4a6b0376fd01fc9b2f9d90ec65c7d826060` |
 | `pe-work/uke-latest` | `MuxYang/uke-woa-repository` | `f9953984fd1254c415e3fbd524ccf7cf45a3f283` |
 | `pe-work/uke-efi` | `MuxYang/Mu-Silicium-uke` | `739df8f9674268f9f167a7c53f81a0ddc8aef153` |
@@ -77,7 +77,7 @@ on the default entry in the offline BCD. These settings select the
 The bar clears when the boot manager finishes loading the image. The
 firmware BootMenu and the default Windows loader remain unchanged.
 
-THP15.1 uses `--vhf` to supply the Microsoft `MsHidKmdf.inf` include
+THP16 uses `--vhf` to supply the Microsoft `MsHidKmdf.inf` include
 and the missing `vhfdevice.NT` service binding in a copy of the PE hive.
 The importer checks the ARM64 26100.1 files and keeps the PE driver
 binaries. Verify both `VHF\HID_DEVICE_SYSTEM_VHF` children in the
@@ -109,17 +109,24 @@ the GPIO fallback and raw 20-row rotation. Leave SE DMA disabled until
 the IOMMU route has been verified. The remaining twelve packages under
 `X:\Drivers` are for manual tests. The GPU kit is separate.
 
-`muyuspi` 1.0.0.11 checks the QUP0 vote register before and after writes.
+`muyuspi` 1.0.0.12 checks the QUP0 vote register before and after writes.
 It preserves wrapper votes while another serial engine is active and
 rechecks deferred votes on later D0 cycles. `muyui2c` and `muyuspb`
 1.0.0.2 query the wrapper through ACPI. These packages and the UART
 drivers must remain readers of shared clock state. The SPI clock update
 assumes a single writer. An additional clock writer would need arbitration.
-`nt36xxx` 22.39.15.0 rotates matrix rows before contact detection,
+The SPI driver checks up to 32 frames before trying ordered reads. Eight
+consecutive valid payloads establish trust in a length and subtype. Two
+consecutive checksum failures revoke trust in that combination. Compare
+`PayloadConfirmed`, `PayloadDrops` and `PayloadFallbacks` in the log.
+
+`nt36xxx` 22.39.16.0 rotates matrix rows before contact detection,
 reserves contact IDs pending a lift and excludes pen packets from touch.
-Long single-finger movements use elapsed sample time and motion direction.
-Test a fast swipe, a quick lift and a separate tap, then a two-finger drag.
-The driver keeps the GPIO SPI transfer timing from THP14.
+The tracker allows one missing sample at the start of a single-finger
+gesture and uses displacement and timing to handle rapid turns. Weak
+samples cannot create contacts. Check fast reversals across the middle,
+a quick lift followed by a separate tap, and a two-finger drag. GPIO SPI
+timing is unchanged. THP15.1 recorded active intervals around 47 ms.
 
 The monitor shows `Active` and `Max` in milliseconds. `Long` counts
 single-finger matches of at least 800 pixels. `Swap` counts single-finger
@@ -128,6 +135,9 @@ counts releases after three invalid or pen frames. `HIDerr` counts report
 failures. Compare changes during one gesture against the prior reading.
 `muyu-pe.log` records the last replacement interval in microseconds and
 squared distance in pixels, plus empty-frame lifts and pen frames.
+`GapMatches` and `OnsetRecoveries` count successful tracking across a
+missing sample. `LastChangeFlags` and `LastChangeStep2` describe the
+previous contact on the most recent ID replacement.
 After four activity snapshots the monitor can save up to twelve more
 on the first long match, a replacement, a forced lift or a report error.
 Automatic snapshots are spaced at least 15 seconds apart.
@@ -138,8 +148,8 @@ Automatic snapshots are spaced at least 15 seconds apart.
 | `muyu-pe-init off` | Record a final device report in `muyu-shutdown.log` and request shutdown via Wpeutil. If Wpeutil returns, record its exit code. Check actual power state separately. |
 | `muyu-pe-init check` | Run `observe`, `muyu-sensors all` and `adk` in sequence. Save command exit codes in `muyu-check.log`. Check individual readings even when commands succeed. GPU, UART and I²C remain manual. |
 | `muyu-pe-init observe` | Load the ADSP and PMIC observers. Log passive SSC data, Type-C, BCL, S1B/S2B, buttons and RTC to `muyu-observe.log`. Missing backlight does not invalidate PMIC samples. |
-| `muyu-sensors all` | Probe GPIO 99/100, the Hall sensor and TSENS in `muyu-sensors.log`. |
-| `muyu-gpu-test run` | Attempt a single display handoff in this PE session and check D3D11 hardware render target readback. Save `muyu-gpu.log` and any available kernel logs. Display output can stop. Reboot PE for basic display. |
+| `muyu-sensors all` | Probe GPIO 99/100, the Hall sensor and TSENS. Inspect the one-time radio pin snapshot in `muyu-sensors.log`. |
+| `muyu-gpu-test run` | Load the render-only Adreno driver once and check D3D11 hardware readback. Run last. Save `muyu-gpu.log` and any kernel logs. Reboot PE if the screen goes dark. |
 
 The observer reuses a running service when the ACPI instance and service
 name match. If `check` returns `observe=1`, read the summary in `muyu-observe.log`.
@@ -158,19 +168,25 @@ and direct retimer access are disabled in the kernel build. The GPU
 builder keeps the modified KMD sources, AGPL license and upstream notice
 in its local `source` directory. Keep those with the local test build.
 This repository omits the binary kit, UMDs and proprietary firmware.
-On THP14 the Adreno 735 completed four D3D11 color readbacks, but the
-desktop snapshot changed from 3200×2136 to 2560×1600. THP15.1 limits the
-internal source to the native panel dimensions. After readback the test
-checks the desktop mode on the Adreno output three times, 250 ms apart.
-Exit code 4 means D3D11 passed and the native mode remained unconfirmed.
+On THP15.1 the Adreno 735 completed four D3D11 color readbacks while
+the internal screen went dark. Output enumeration returned `887A0002`
+and the desktop changed from 3200×2136 to 2560×1600. THP16 builds
+`2.18.4.5` with zero display sources and children. Microsoft Basic
+Display retains the panel. The test checks three stable native samples
+before loading, immediately after loading and after hardware readback.
+Exit code 4 indicates a failed native-mode check before loading or after
+rendering. Exit code 5 skips rendering after a failed post-load check.
 Check the panel visually and inspect `muyu-gpu.log` and `muyu-adreno735.log`.
 
 `PCI roots` counts started and present ACPI PCI roots. `MCFGBytes` and
 `IORTBytes` report the table lengths returned by Windows. `WLAN_ID` shows
 the first matching `17CB:1107` device ID without its instance suffix.
-Service flags indicate registry configuration only. The current PE lacks
-WiFiCx and WlanSvc. See `Resources/Drivers/muyu-radio/PCIE.md` for RC0
-power, mapping and driver requirements.
+Service flags indicate registry configuration only. Compare EFI `Radio`
+lines with `RadioPinValid` and `BtUartMuxMask` after `muyu-pe-init check`.
+`ACPI\MYUU0010\a` identifies UART10. Its presence alone says nothing
+about Bluetooth HCI. THP16 includes the ARM64 WinPE-RNDIS component for
+USB tethering tests. It lacks WiFiCx, WlanSvc and BTHPORT. See
+`Resources/Drivers/muyu-radio/PCIE.md` for RC0 requirements.
 
 The I²C diagnostics default to `EnabledBuses=0` and `ArmOnce=0`.
 Keep them disabled until bus ownership, power and pins are confirmed.
@@ -181,7 +197,7 @@ validation. See the individual directories under `Resources/Drivers`.
 ## Historical troubleshooting
 
 The following notes describe earlier experiments. Old BCD entries,
-QC SPI packages and PECMD test flags are not part of THP15.1.
+QC SPI packages and PECMD test flags are not part of THP16.
 
 ### Boot driver matching
 

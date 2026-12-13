@@ -51,6 +51,46 @@ static void check_swipe(int left, int down)
     assert(!matrix.slots[0].active && matrix.emptyLifts == 1);
 }
 
+static void check_gap(int stepX, int stepY, unsigned invalid)
+{
+    MUYU_POINT next = {.horizontal = 1786, .vertical = 1172, .active = 1};
+    memset(&matrix, 0, sizeof(matrix));
+    matrix.slots[0] = (MUYU_POINT){.horizontal = 1000, .vertical = 1000, .active = 1,
+        .stable = stepX || stepY, .stepX = stepX, .stepY = stepY};
+    if (!invalid) {
+        matrix.elapsedUs = 46200;
+        MuyuTrack(&matrix, &next, 0, 0);
+        assert(matrix.slots[0].active && matrix.slots[0].missed);
+    }
+    matrix.elapsedUs = 92397;
+    assert(MuyuDistanceSquared(786, 172) == 647380);
+    MuyuTrack(&matrix, &next, 1, invalid);
+    assert(matrix.slots[0].active && matrix.slots[0].horizontal == 1786 && matrix.slots[0].vertical == 1172);
+    assert(!matrix.slots[1].active && !matrix.replacements && matrix.gapMatches == 1);
+    assert(matrix.onsetRecoveries == (!stepX && !stepY));
+}
+
+static void check_weak_gap(unsigned invalid)
+{
+    MUYU_POINT point = {.horizontal = 1732, .vertical = 1334, .active = 1, .weak = 1};
+    memset(&matrix, 0, sizeof(matrix));
+    matrix.slots[0] = (MUYU_POINT){.horizontal = 1000, .vertical = 1000, .active = 1,
+        .stable = 1, .stepX = 366, .stepY = 167};
+    if (!invalid) {
+        matrix.elapsedUs = 46198;
+        MuyuTrack(&matrix, &point, 0, 0);
+    }
+    matrix.elapsedUs = 92397;
+    MuyuTrack(&matrix, &point, 1, invalid);
+    assert(matrix.slots[0].active && !matrix.slots[0].missed);
+    assert(matrix.slots[0].horizontal == 1732 && matrix.slots[0].vertical == 1334);
+    assert(matrix.continued == 1 && matrix.gapMatches == 1 && !matrix.replacements);
+    point = (MUYU_POINT){.horizontal = 1000, .vertical = 1000, .active = 1, .weak = 1};
+    matrix.elapsedUs = 46198;
+    MuyuTrack(&matrix, &point, 1, 0);
+    assert(matrix.slots[0].missed && matrix.continued == 1);
+}
+
 int main(void)
 {
     for (int row = 0; row < MUYU_ROWS; ++row)
@@ -61,6 +101,10 @@ int main(void)
             check_swipe(left, down);
 
     for (unsigned dropped = 0; dropped <= 1; ++dropped) {
+        check_gap(0, 0, dropped);
+        check_gap(0, 450, dropped);
+        check_gap(-500, 0, dropped);
+        check_weak_gap(dropped);
         memset(&matrix, 0, sizeof(matrix));
         poll_point(24, 4, 11000, 0, 0);
         poll_point(24, 9, 11000, 46507, 0);

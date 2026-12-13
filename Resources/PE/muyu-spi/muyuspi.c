@@ -32,6 +32,8 @@
 #define FAST_WINDOW_FRAMES 64U
 #define GPIO_TRIAL_PAIRS 8U
 #define TOUCH_HEADER_OFFSET 258U
+#define GPIO_CONFIRM_FRAMES 8U
+#define GPIO_PROBE_LIMIT 32U
 #if defined(_ARM64_) && defined(ARM64_PREVENT_REGISTER_WRITEBACK)
 #define READ_FIXED_PIN ReadULongNoFence
 #define WRITE_FIXED_PIN WriteULongNoFence
@@ -58,6 +60,36 @@ typedef struct {
     volatile UCHAR *bytes;
     ULONG address;
 } DMA_BUFFER;
+
+typedef struct {
+    ULONG frames[3];
+    ULONG bad[3];
+    ULONG headers[3];
+    ULONG lengths[3];
+    ULONG drops;
+    ULONG fallbacks;
+    ULONG reject_mode;
+    ULONG reject_trial;
+    ULONG first_mode;
+    ULONG first_words;
+    ULONG first_type;
+    ULONG first_sum;
+    ULONG first_us;
+    ULONG first_block;
+    ULONG first_frame;
+    ULONG bad_short;
+    ULONG bad_long;
+    ULONG slow_bad;
+    ULONG slow_blocks;
+    ULONG confirmed;
+    ULONG probe_frames;
+    ULONG samples;
+    ULONG min_us;
+    ULONG mean_us;
+    ULONG max_us;
+    ULONG block_us;
+    ULONG bad_headers;
+} GPIO_STATS;
 
 typedef struct {
     PULONG engine;
@@ -90,8 +122,17 @@ typedef struct {
     ULONG trial_frames;
     ULONG trial_us[2][GPIO_TRIAL_PAIRS];
     BOOLEAN use_ordered;
+    UCHAR confidence[2][256];
+    ULONG probing;
+    GPIO_STATS stats;
+    BOOLEAN publish;
     DMA_BUFFER dma;
     ULONG deferred_votes;
+#ifdef _KERNEL_MODE
+    WDFWORKITEM stats_work;
+    volatile LONG stats_busy;
+    GPIO_STATS snapshot;
+#endif
 } MUYU_SPI;
 
 WDF_DECLARE_CONTEXT_TYPE_WITH_NAME(MUYU_SPI, SpiContext)
@@ -140,6 +181,54 @@ static void progress(MUYU_SPI *spi, ULONG stage)
     if (stage > spi->stage) {
         spi->stage = stage;
         record(L"Stage", stage);
+    }
+}
+
+static EVT_WDF_WORKITEM PublishStats;
+
+static VOID PublishStats(WDFWORKITEM work)
+{
+    MUYU_SPI *spi = SpiContext((WDFDEVICE)WdfWorkItemGetParentObject(work));
+    const GPIO_STATS *stats = &spi->snapshot;
+    WDFKEY key;
+    if (NT_SUCCESS(WdfDriverOpenParametersRegistryKey(WdfGetDriver(), KEY_SET_VALUE,
+            WDF_NO_OBJECT_ATTRIBUTES, &key))) {
+        const struct { PCWSTR name; ULONG value; } fields[] = {
+            {L"BarrierFrames", stats->frames[0]}, {L"OrderedFrames", stats->frames[1]},
+            {L"BarrierBad", stats->bad[0]}, {L"OrderedBad", stats->bad[1]},
+            {L"BarrierHeaders", stats->headers[0]}, {L"OrderedHeaders", stats->headers[1]},
+            {L"BarrierLengths", stats->lengths[0]}, {L"OrderedLengths", stats->lengths[1]},
+            {L"SlowFrames", stats->frames[2]}, {L"SlowBad", stats->bad[2]},
+            {L"SlowHeaders", stats->headers[2]}, {L"SlowLengths", stats->lengths[2]},
+            {L"PayloadDrops", stats->drops}, {L"PayloadFallbacks", stats->fallbacks},
+            {L"RejectMode", stats->reject_mode}, {L"RejectTrial", stats->reject_trial},
+            {L"FirstBadMode", stats->first_mode}, {L"FirstBadWords", stats->first_words},
+            {L"FirstBadType", stats->first_type}, {L"FirstBadSum", stats->first_sum},
+            {L"FirstBadUs", stats->first_us}, {L"FirstBadBlockUs", stats->first_block},
+            {L"FirstBadFrame", stats->first_frame}, {L"Bad4BF", stats->bad_short},
+            {L"Bad509", stats->bad_long}, {L"BadSlowBlock", stats->slow_bad},
+            {L"PayloadConfirmed", stats->confirmed}, {L"ProbeFrames", stats->probe_frames},
+            {L"SlowBlocks", stats->slow_blocks},
+            {L"FastMinUs", stats->min_us}, {L"FastMeanUs", stats->mean_us},
+            {L"FastMaxUs", stats->max_us}, {L"FastBlockMaxUs", stats->block_us},
+            {L"FastBadHeaders", stats->bad_headers}, {L"FastSamples", stats->samples}
+        };
+        for (ULONG index = 0; index < RTL_NUMBER_OF(fields); ++index) {
+            UNICODE_STRING name;
+            RtlInitUnicodeString(&name, fields[index].name);
+            WdfRegistryAssignULong(key, &name, fields[index].value);
+        }
+        WdfRegistryClose(key);
+    }
+    InterlockedExchange(&spi->stats_busy, 0);
+}
+
+static void queue_stats(MUYU_SPI *spi)
+{
+    if (spi->stats_work && !InterlockedCompareExchange(&spi->stats_busy, 1, 0)) {
+        spi->snapshot = spi->stats;
+        spi->publish = FALSE;
+        WdfWorkItemEnqueue(spi->stats_work);
     }
 }
 
@@ -511,6 +600,8 @@ static NTSTATUS EnterD0(WDFDEVICE device, WDF_POWER_DEVICE_STATE previous)
     record(L"BarrierMedianUs", 0);
     record(L"OrderedMedianUs", 0);
     record(L"OrderedReject", 0);
+    spi->probing = GPIO_PROBE_LIMIT;
+    queue_stats(spi);
     record(L"Loop", STATUS_NOT_SUPPORTED);
     NTSTATUS status = start_engine(device, spi);
     if (!NT_SUCCESS(status)) {
@@ -523,7 +614,10 @@ static NTSTATUS EnterD0(WDFDEVICE device, WDF_POWER_DEVICE_STATE previous)
 static NTSTATUS LeaveD0(WDFDEVICE device, WDF_POWER_DEVICE_STATE next)
 {
     UNREFERENCED_PARAMETER(next);
-    stop_engine(SpiContext(device));
+    MUYU_SPI *spi = SpiContext(device);
+    if (spi->stats_work)
+        WdfWorkItemFlush(spi->stats_work);
+    stop_engine(spi);
     return STATUS_SUCCESS;
 }
 
@@ -748,7 +842,7 @@ static NTSTATUS gpio_exchange_fast(PULONG pins, PUCHAR buffer, ULONGLONG start,
 }
 
 #if defined(_ARM64_) && defined(__clang__)
-static ULONG gpio_payload_status(const UCHAR *header)
+static ULONG gpio_payload_status(const UCHAR *header, PULONG residue)
 {
     ULONG words = header[8] | (header[9] << 8);
     if (header[10] || header[11] || (words != 0x4bfU && words != 0x509U) ||
@@ -757,7 +851,89 @@ static ULONG gpio_payload_status(const UCHAR *header)
     ULONG sum = header[4] | (header[5] << 8);
     for (ULONG offset = 20; offset < 20 + words * 4; offset += 2)
         sum += header[offset] | (header[offset + 1] << 8);
-    return (sum & 0xffffU) ? 3 : 0;
+    *residue = sum & 0xffffU;
+    return *residue ? 3 : 0;
+}
+
+static BOOLEAN gpio_check_frame(MUYU_SPI *spi, const UCHAR *header, BOOLEAN valid,
+    ULONG elapsed, ULONG block_us)
+{
+    GPIO_STATS *stats = &spi->stats;
+    ULONG mode = spi->fast_frame ? spi->use_ordered : 2U;
+    ULONG residue = 0;
+    ULONG reject = valid ? gpio_payload_status(header, &residue) : 1;
+    ULONG words = header[8] | (header[9] << 8);
+    ULONG subtype = header[56];
+    UCHAR *confidence = &spi->confidence[words == 0x509U][subtype];
+    BOOLEAN drop = FALSE;
+    ++stats->frames[mode];
+    ULONG frame = stats->frames[0] + stats->frames[1] + stats->frames[2];
+    stats->slow_blocks += block_us >= 2000U;
+    if (!(frame % FAST_WINDOW_FRAMES))
+        spi->publish = TRUE;
+    if (reject == 1) {
+        ++stats->headers[mode];
+    } else if (reject == 2) {
+        ++stats->lengths[mode];
+    } else if (reject == 3) {
+        ++stats->bad[mode];
+        stats->bad_short += words == 0x4bfU;
+        stats->bad_long += words == 0x509U;
+        stats->slow_bad += block_us >= 2000U;
+        if (!stats->first_mode) {
+            stats->first_mode = mode + 1;
+            stats->first_words = words;
+            stats->first_type = subtype;
+            stats->first_sum = residue;
+            stats->first_us = elapsed;
+            stats->first_block = block_us;
+            stats->first_frame = frame;
+            spi->publish = TRUE;
+        }
+        if (*confidence >= GPIO_CONFIRM_FRAMES) {
+            drop = TRUE;
+            if (++*confidence == GPIO_CONFIRM_FRAMES + 2) {
+                *confidence = 0;
+                --stats->confirmed;
+                ++stats->fallbacks;
+            }
+        } else {
+            *confidence = 0;
+        }
+    } else if (*confidence >= GPIO_CONFIRM_FRAMES) {
+        *confidence = GPIO_CONFIRM_FRAMES;
+    } else if (mode != 1 && ++*confidence == GPIO_CONFIRM_FRAMES) {
+        ++stats->confirmed;
+    }
+    if (mode == 2) {
+        stats->drops += drop;
+        return drop;
+    } else if (spi->probing) {
+        ++stats->probe_frames;
+        if (!reject && *confidence >= GPIO_CONFIRM_FRAMES) {
+            spi->probing = 0;
+        } else if (!--spi->probing) {
+            spi->trial_frames = 2 * GPIO_TRIAL_PAIRS;
+        }
+        if (!spi->probing)
+            spi->publish = TRUE;
+    } else if (reject && (spi->trial_frames < 2 * GPIO_TRIAL_PAIRS || mode)) {
+        stats->reject_mode = mode + 1;
+        stats->reject_trial = spi->trial_frames < 2 * GPIO_TRIAL_PAIRS ? spi->trial_frames + 1 : 0;
+        spi->trial_frames = 2 * GPIO_TRIAL_PAIRS;
+        spi->use_ordered = FALSE;
+        spi->logged_window = FALSE;
+        spi->window_frames = 0;
+        spi->publish = TRUE;
+        record(L"OrderedReject", reject);
+        record(L"OrderedRead", 0);
+        stats->samples = 0;
+        if (mode)
+            drop = TRUE;
+    }
+    if (drop && reject == 3)
+        ++stats->drops;
+    return drop;
 }
 
 static ULONG gpio_median(ULONG *samples)
@@ -814,12 +990,13 @@ static void gpio_frame_stats(MUYU_SPI *spi, ULONG elapsed, ULONG longest_block_u
     if (spi->window_frames < FAST_WINDOW_FRAMES && spi->fast_frame)
         return;
     if (!spi->logged_window || !spi->fast_frame) {
-        record(L"FastMinUs", spi->window_min_us);
-        record(L"FastMeanUs", (ULONG)(spi->window_total_us / spi->window_frames));
-        record(L"FastMaxUs", spi->window_max_us);
-        record(L"FastBlockMaxUs", spi->window_block_us);
-        record(L"FastBadHeaders", spi->window_bad);
-        record(L"FastSamples", spi->window_frames);
+        spi->stats.min_us = spi->window_min_us;
+        spi->stats.mean_us = (ULONG)(spi->window_total_us / spi->window_frames);
+        spi->stats.max_us = spi->window_max_us;
+        spi->stats.block_us = spi->window_block_us;
+        spi->stats.bad_headers = spi->window_bad;
+        spi->stats.samples = spi->window_frames;
+        spi->publish = TRUE;
         spi->logged_window = TRUE;
     }
     spi->window_frames = 0;
@@ -874,22 +1051,9 @@ static NTSTATUS gpio_exchange(MUYU_SPI *spi, ULONG length, BOOLEAN reading)
             if (index != 6 && index != 7 && (header[index] ^ header[index + 8]) != 255)
                 valid = FALSE;
 #if defined(_ARM64_) && defined(__clang__)
-        BOOLEAN trial = spi->trial_frames < 2 * GPIO_TRIAL_PAIRS;
-        if (fast && (trial || spi->use_ordered)) {
-            ULONG reject = valid ? gpio_payload_status(header) : 1;
-            if (reject) {
-                BOOLEAN ordered = spi->use_ordered;
-                spi->trial_frames = 2 * GPIO_TRIAL_PAIRS;
-                spi->use_ordered = FALSE;
-                spi->logged_window = FALSE;
-                spi->window_frames = 0;
-                record(L"OrderedReject", reject);
-                record(L"OrderedRead", 0);
-                record(L"FastSamples", 0);
-                if (ordered)
-                    return STATUS_DEVICE_DATA_ERROR;
-            }
-        }
+        BOOLEAN probing = spi->probing != 0;
+        if (spi->logged_frame && gpio_check_frame(spi, header, valid, elapsed, longest_block_us))
+            return STATUS_DEVICE_DATA_ERROR;
 #endif
         if (!spi->logged_frame && valid) {
             spi->logged_frame = TRUE;
@@ -908,6 +1072,8 @@ static NTSTATUS gpio_exchange(MUYU_SPI *spi, ULONG length, BOOLEAN reading)
         }
         if (fast) {
 #if defined(_ARM64_) && defined(__clang__)
+            if (probing)
+                return status;
             if (spi->trial_frames < 2 * GPIO_TRIAL_PAIRS) {
                 gpio_select_read(spi, elapsed);
                 return status;
@@ -1009,6 +1175,8 @@ static void dispatch(WDFDEVICE device, SPBREQUEST request, size_t length, BOOLEA
     NTSTATUS status = reading ? STATUS_SUCCESS : copy_chain(chain, spi->buffer, (ULONG)length, TRUE);
     if (NT_SUCCESS(status))
         status = exchange(spi, (ULONG)length, reading);
+    if (spi->publish)
+        queue_stats(spi);
     if (NT_SUCCESS(status) && reading)
         status = copy_chain(chain, spi->buffer, (ULONG)length, FALSE);
     if (NT_SUCCESS(status)) {
@@ -1072,6 +1240,13 @@ static NTSTATUS AddController(WDFDRIVER driver, PWDFDEVICE_INIT init)
         record(L"Error", status);
         return status;
     }
+    WDF_WORKITEM_CONFIG work;
+    WDF_WORKITEM_CONFIG_INIT(&work, PublishStats);
+    work.AutomaticSerialization = FALSE;
+    WDF_OBJECT_ATTRIBUTES_INIT(&attributes);
+    attributes.ParentObject = device;
+    if (!NT_SUCCESS(WdfWorkItemCreate(&work, &attributes, &SpiContext(device)->stats_work)))
+        SpiContext(device)->stats_work = NULL;
     WdfDeviceSetAlignmentRequirement(device, FILE_64_BYTE_ALIGNMENT);
     record(L"Load", 4);
     SPB_CONTROLLER_CONFIG_INIT(&config);
