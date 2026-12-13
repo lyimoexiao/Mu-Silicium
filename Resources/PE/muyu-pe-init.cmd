@@ -13,12 +13,18 @@ if "%~1"=="" (
 :inventory
 set "SPIPKG=qcspi8280"
 if exist "%SystemRoot%\System32\muyu-spi-fifo" set "SPIPKG=muyuspi"
+if /i "%~1"=="adk" goto adk
+if /i "%~1"=="observe" goto observe
+if /i "%~1"=="check" goto check
 if "%~1"=="" if exist "%SystemRoot%\System32\muyu-touch-test" call :touchtest
-rem Locate the FAT32 PE volume by looking for the boot.wim that UEFI booted.
-set "LOG=X:\muyu-pe.log"
-for %%D in (C D E F G H I J K L M N O P Q R S T U V W Y Z) do (
-  if exist "%%D:\sources\boot.wim" if exist "%%D:\muyu-boot.log" set "LOG=%%D:\muyu-pe.log"
+if "%~1"=="" if exist "%SystemRoot%\System32\muyu-sensors" call :sensors
+if /i "%~1"=="sensors" (
+  call :sensors
+  exit /b !errorlevel!
 )
+rem Locate the FAT32 PE volume by looking for the boot.wim that UEFI booted.
+call :destination
+set "LOG=%DEST%\muyu-pe.log"
 
 if /i "%~1"=="spi" (
   call :load !SPIPKG!
@@ -55,8 +61,102 @@ echo list disk | diskpart >>"%LOG%" 2>&1
 echo done>>"%LOG%"
 exit /b 0
 
+:adk
+call :destination
+goto inventory_adk
+
+:destination
+set "DEST=X:"
+for /f %%D in ('%SystemRoot%\System32\muyu-devices.exe --diagnostic-drive') do set "DEST=%%D"
+exit /b 0
+
+:check
+if /i not "%PROCESSOR_ARCHITECTURE%"=="ARM64" exit /b 2
+if /i not "%SystemRoot%"=="X:\Windows" exit /b 2
+reg query "HKLM\SYSTEM\CurrentControlSet\Control\MiniNT" >nul 2>&1 || exit /b 2
+for %%H in (MYUP0001 MYUA0001 MYUG0735 MYUT0002 QCOM050D) do (
+  reg query "HKLM\SYSTEM\CurrentControlSet\Enum\ACPI\%%H" >nul 2>&1 || exit /b 2
+)
+call :destination
+if /i "%DEST%"=="X:" echo No unique diagnostic USB drive. Logs on X: are temporary.
+echo Collecting passive ADSP and PMIC snapshots.
+call "%~f0" observe
+set "OBSERVE=!errorlevel!"
+echo Checking GPIO, Hall and TSENS.
+call "%SystemRoot%\System32\muyu-sensors.cmd" all
+set "SENSORS=!errorlevel!"
+call "%~f0" adk
+set "INVENTORY=!errorlevel!"
+echo [%DATE% %TIME%] observe=%OBSERVE% sensors=%SENSORS% inventory=%INVENTORY%>>"%DEST%\muyu-check.log"
+echo Commands returned observe=%OBSERVE% sensors=%SENSORS% inventory=%INVENTORY%
+echo Inspect individual readings and status codes on %DEST%
+if not "%OBSERVE%/%SENSORS%/%INVENTORY%"=="0/0/0" exit /b 1
+exit /b 0
+
+:observe
+if /i not "%PROCESSOR_ARCHITECTURE%"=="ARM64" exit /b 2
+if /i not "%SystemDrive%"=="X:" exit /b 2
+reg query "HKLM\SYSTEM\CurrentControlSet\Control\MiniNT" >nul 2>&1 || exit /b 2
+for %%H in (MYUP0001 MYUA0001 MYUG0735) do reg query "HKLM\SYSTEM\CurrentControlSet\Enum\ACPI\%%H" >nul 2>&1 || exit /b 2
+call :destination
+set "LOG=%DEST%\muyu-observe.log"
+set "FAILED=0"
+echo Logging to %LOG%
+echo ===== muyu THP13 %DATE% %TIME% =====>>"%LOG%"
+call :load muyuadsp
+if errorlevel 1 (
+  set "FAILED=1"
+) else (
+  "X:\Muyu\adsp-query.exe" >>"%LOG%" 2>&1 || set "FAILED=1"
+  "X:\Muyu\ssc\muyu-ssc.exe" --observe >>"%LOG%" 2>&1 || set "FAILED=1"
+)
+call :load muyupower
+if errorlevel 1 (
+  set "FAILED=1"
+) else (
+  "X:\Muyu\muyu-power.exe" >>"%LOG%" 2>&1
+  set "POWER=!errorlevel!"
+  echo Power query mask=!POWER! ^(1=BCL 2=Type-C 4=backlight^)>>"%LOG%"
+  if not "!POWER!"=="0" if not "!POWER!"=="4" set "FAILED=1"
+)
+call :snapshot
+exit /b !FAILED!
+
+:snapshot
+for %%S in (muyuspi muyupower muyulight muyuadsp muyuspb muyui2c muyukbd muyuuart5 muyuuart10 muyuawid Adreno735) do (
+  reg query "HKLM\SYSTEM\CurrentControlSet\Services\%%S\Parameters" /s >>"%LOG%" 2>nul
+)
+"%SystemRoot%\System32\muyu-devices.exe" --report >>"%LOG%" 2>&1
+if /i not "%DEST%"=="X:" for %%L in (adreno735 adreno735_prev adreno735_crash) do if exist "%SystemRoot%\Temp\%%L.log" copy /y "%SystemRoot%\Temp\%%L.log" "%DEST%\muyu-%%L.log" >nul
+exit /b 0
+
+:inventory_adk
+set "INVENTORY=0"
+set "LOG=%DEST%\muyu-inventory.log"
+echo Saving hardware inventory to %LOG%
+echo ===== muyu ADK ARM64 %DATE% %TIME% =====>>"%LOG%"
+reg query HKLM\SYSTEM\CurrentControlSet\Control /v PEFirmwareType >>"%LOG%" 2>&1
+reg query HKLM\SYSTEM\CurrentControlSet\Enum\DISPLAY /s /v EDID >>"%LOG%" 2>&1
+>nul "%SystemRoot%\System32\muyu-devices.exe" --save-report
+call :touchtest
+if errorlevel 1 set "INVENTORY=1"
+set "LOG=%DEST%\muyu-inventory.log"
+call :snapshot
+pnputil /enum-devices /connected /services >>"%LOG%" 2>&1
+if errorlevel 1 set "INVENTORY=1"
+pnputil /enum-devices /problem /deviceids >>"%LOG%" 2>&1
+(echo list disk& echo list volume& echo exit) | diskpart >>"%LOG%" 2>&1
+if exist "%SystemRoot%\System32\wpeinit.log" copy /y "%SystemRoot%\System32\wpeinit.log" "%DEST%\muyu-wpeinit.log" >nul
+if exist "%SystemRoot%\inf\setupapi.dev.log" copy /y "%SystemRoot%\inf\setupapi.dev.log" "%DEST%\muyu-setupapi.log" >nul
+if /i not "%DEST%"=="X:" for %%L in (mmc vds) do if exist "X:\muyu-%%L.log" copy /y "X:\muyu-%%L.log" "%DEST%\muyu-%%L.log" >nul
+>>"X:\muyu-final.log" 2>&1 "%SystemRoot%\System32\muyu-devices.exe" --save-report
+if errorlevel 1 set "INVENTORY=1"
+if /i "%DEST%"=="X:" echo USB not mounted with a drive letter. Local logs on X: will be lost at shutdown.
+exit /b %INVENTORY%
+
 :touchtest
 set "LOG=X:\muyu-load.log"
+set "TOUCHRESULT=1"
 echo ===== muyu %SPIPKG% %DATE% %TIME% =====>"%LOG%"
 call :bind spi %SPIPKG%
 if errorlevel 1 (
@@ -64,9 +164,24 @@ if errorlevel 1 (
   echo SPI4 did not start, skipping touch>>"%LOG%"
 ) else (
   call :bind touch nt36xxx
+  set "TOUCHRESULT=!errorlevel!"
 )
 >nul "%SystemRoot%\System32\muyu-devices.exe" --save-report
-exit /b 0
+exit /b %TOUCHRESULT%
+
+:sensors
+set "LOG=X:\muyu-load.log"
+call :load uke_tsens
+set "THERMAL=!errorlevel!"
+>nul "%SystemRoot%\System32\muyu-devices.exe" --save-report
+call :load uke_gpio
+if errorlevel 1 exit /b !errorlevel!
+>nul "%SystemRoot%\System32\muyu-devices.exe" --save-report
+call :load uke_hall
+set "HALL=!errorlevel!"
+>nul "%SystemRoot%\System32\muyu-devices.exe" --save-report
+if not "!HALL!"=="0" exit /b !HALL!
+exit /b !THERMAL!
 
 :bind
 >X:\muyu-%~1.txt echo PnP

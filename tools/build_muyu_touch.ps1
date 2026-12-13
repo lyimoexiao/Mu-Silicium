@@ -60,6 +60,9 @@ $objects = foreach ($file in Get-ChildItem -LiteralPath "$source\src" -Filter '*
 if ($LASTEXITCODE) { throw 'Driver link failed' }
 
 Copy-Item -LiteralPath "$source\src\nt36xxx.inf" -Destination $package
+if (Test-Path -LiteralPath "$source\LICENSE") {
+    Copy-Item -LiteralPath "$source\LICENSE" -Destination "$package\nt36xxx-LICENSE.txt"
+}
 Copy-Item -LiteralPath $Firmware -Destination "$package\$firmwareName"
 & "$Wdk\bin\$kitVersion\x64\stampinf.exe" -f "$package\nt36xxx.inf" -a arm64 -k $kmdfVersion
 if ($LASTEXITCODE) { throw 'StampInf failed' }

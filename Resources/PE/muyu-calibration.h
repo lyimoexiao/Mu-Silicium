@@ -9,7 +9,7 @@ typedef struct {
 
 typedef struct {
     int version;
-    int swap_halves;
+    int reserved;
     int horizontal[3];
     int vertical[3];
 } TouchMapping;
@@ -30,15 +30,11 @@ static int project_sample(const int axis[3], TouchSample sample)
     return (int)((value + 32768) / 65536);
 }
 
-static int fit_mapping(const TouchSample samples[5], int swap_halves, TouchMapping *mapping)
+static int fit_mapping(const TouchSample raw[5], TouchMapping *mapping)
 {
-    TouchSample raw[5];
     for (int index = 0; index < 5; ++index) {
-        raw[index] = samples[index];
         if ((unsigned)raw[index].horizontal > 3200 || (unsigned)raw[index].vertical > 2136)
             return 0;
-        if (swap_halves)
-            raw[index].vertical = (raw[index].vertical + 1068) % 2136;
     }
     double center_x = 0, center_y = 0, right_x = 0, right_y = 0, down_x = 0, down_y = 0;
     for (int index = 0; index < 4; ++index) {
@@ -58,7 +54,7 @@ static int fit_mapping(const TouchSample samples[5], int swap_halves, TouchMappi
     double yx = -1602 * right_y / determinant, yy = 1602 * right_x / determinant;
     if (xx * xx + xy * xy > 4 || yx * yx + yy * yy > 4)
         return 0;
-    TouchMapping fit = {1, swap_halves,
+    TouchMapping fit = {2, 0,
         {fixed_coefficient(xx), fixed_coefficient(xy), fixed_coefficient(1600 - xx * center_x - xy * center_y)},
         {fixed_coefficient(yx), fixed_coefficient(yy), fixed_coefficient(1068 - yx * center_x - yy * center_y)}};
     for (int index = 0; index < 5; ++index) {

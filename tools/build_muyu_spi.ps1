@@ -48,7 +48,7 @@ $objects = foreach ($unit in "$source\muyuspi.c","$helpers\uke_qup_spi_hw.c") {
     if ($LASTEXITCODE) { throw "Failed to compile $unit" }
     $object
 }
-& $toolchain.Linker @linkFlags "/out:$package\muyuspi.sys" @objects `
+& $toolchain.Linker @linkFlags "/map:$output\muyuspi.map" "/out:$package\muyuspi.sys" @objects `
     "$framework\wdfdriverentry.lib" "$framework\wdfldr.lib" "$libs\spb\1.1\spbcxstubs.lib" `
     "$libs\ntoskrnl.lib" "$libs\hal.lib" "$libs\bufferoverflowfastfailk.lib"
 if ($LASTEXITCODE) { throw 'SPI link failed' }

@@ -7,9 +7,14 @@
 
 #define ENGINE_BASE 0x00A90000ULL
 #define MAX_TRANSFER 65536U
-#define CLOCK_PAGE 0x00118000ULL
+#define CLOCK_BASE 0x001183BCULL
+#define CLOCK_SIZE 0x48U
 #define WRAPPER_CLOCK_PAGE 0x00123000ULL
-#define VOTE_PAGE 0x00152000ULL
+#define WRAPPER_CLOCK_SIZE 0x1CU
+#define VOTE_REGISTER 0x00152008ULL
+#define WRAPPER_VOTES 0x003C0000U
+#define SPI4_VOTE 0x04000000U
+#define OTHER_SE_VOTES (0x1FC00000U & ~SPI4_VOTE)
 #define PIN_BASE 0x0F110000ULL
 #define PIN_MASK 0x3FFU
 #define PIN_FUNCTION 0x3CU
@@ -22,6 +27,16 @@
 #define PIN_CLOCK (2 * PAGE_SIZE)
 #define PIN_SELECT (3 * PAGE_SIZE)
 #define TOUCH_READ_BYTES 5435U
+#define GPIO_BLOCK_BYTES 64U
+#define GPIO_TIMEOUT_TICKS 4000000ULL
+#define FAST_WINDOW_FRAMES 64U
+#if defined(_ARM64_) && defined(ARM64_PREVENT_REGISTER_WRITEBACK)
+#define READ_FIXED_PIN ReadULongNoFence
+#define WRITE_FIXED_PIN WriteULongNoFence
+#else
+#define READ_FIXED_PIN READ_REGISTER_NOFENCE_ULONG
+#define WRITE_FIXED_PIN WRITE_REGISTER_NOFENCE_ULONG
+#endif
 #define SPI_HZ 19200000U
 #define FIFO_LIMIT 128U
 #define TX_WORD_COUNT 0x0FFFFFFFU
@@ -62,8 +77,16 @@ typedef struct {
     BOOLEAN logged_read;
     BOOLEAN logged_frame;
     BOOLEAN fast_frame;
+    BOOLEAN logged_window;
     ULONG bad_headers;
+    ULONG window_frames;
+    ULONG window_bad;
+    ULONG window_min_us;
+    ULONG window_max_us;
+    ULONG window_block_us;
+    ULONGLONG window_total_us;
     DMA_BUFFER dma;
+    ULONG deferred_votes;
 } MUYU_SPI;
 
 WDF_DECLARE_CONTEXT_TYPE_WITH_NAME(MUYU_SPI, SpiContext)
@@ -87,11 +110,11 @@ static void write_reg(PULONG base, ULONG offset, ULONG value)
     WRITE_REGISTER_ULONG(base + offset / sizeof(ULONG), value);
 }
 
-static PULONG map_regs(ULONGLONG address, ULONG length)
+static PULONG map_regs(ULONGLONG address, ULONG length, ULONG access)
 {
     PHYSICAL_ADDRESS physical;
     physical.QuadPart = address;
-    return MmMapIoSpaceEx(physical, length, PAGE_READWRITE | PAGE_NOCACHE);
+    return MmMapIoSpaceEx(physical, length, access | PAGE_NOCACHE);
 }
 
 static void record(PCWSTR name, ULONG value)
@@ -115,20 +138,58 @@ static void progress(MUYU_SPI *spi, ULONG stage)
     }
 }
 
+static NTSTATUS update_votes(MUYU_SPI *spi, BOOLEAN enable)
+{
+    for (ULONG attempt = 0; attempt < 4; ++attempt) {
+        ULONG current = read_reg(spi->votes, 0);
+        if (current == MAXULONG)
+            return STATUS_IO_DEVICE_ERROR;
+        ULONG required = SPI4_VOTE | WRAPPER_VOTES;
+        ULONG release = spi->added_votes;
+        if (current & OTHER_SE_VOTES)
+            release &= SPI4_VOTE;
+        ULONG next = enable ? current | required : current & ~release;
+        if (next == MAXULONG)
+            return STATUS_IO_DEVICE_ERROR;
+        if (read_reg(spi->votes, 0) != current)
+            continue;
+        if (enable) {
+            spi->added_votes = (required & ~current) | (spi->deferred_votes & current);
+            spi->deferred_votes = 0;
+        }
+        if (next != current)
+            write_reg(spi->votes, 0, next);
+        ULONG observed = read_reg(spi->votes, 0);
+        if (observed == MAXULONG)
+            return STATUS_IO_DEVICE_ERROR;
+        if (enable) {
+            record(L"VotesBefore", current);
+            record(L"VotesAdded", spi->added_votes);
+            record(L"VotesAfter", observed);
+            return (observed & required) == required ? STATUS_SUCCESS : STATUS_IO_DEVICE_ERROR;
+        }
+        spi->deferred_votes = observed & spi->added_votes & WRAPPER_VOTES;
+        record(L"VotesDeferred", spi->deferred_votes);
+        if (!(observed & release))
+            return STATUS_SUCCESS;
+    }
+    return STATUS_DEVICE_BUSY;
+}
+
 static NTSTATUS enable_clocks(MUYU_SPI *spi, const UKE_SPI_HW_CONFIG *config)
 {
-    PULONG clocks = map_regs(CLOCK_PAGE, PAGE_SIZE);
-    PULONG wrapper = map_regs(WRAPPER_CLOCK_PAGE, PAGE_SIZE);
+    PULONG clocks = map_regs(CLOCK_BASE, CLOCK_SIZE, PAGE_READONLY);
+    PULONG wrapper = map_regs(WRAPPER_CLOCK_PAGE, WRAPPER_CLOCK_SIZE, PAGE_READONLY);
     NTSTATUS status = STATUS_INSUFFICIENT_RESOURCES;
-    spi->votes = map_regs(VOTE_PAGE, PAGE_SIZE);
+    spi->votes = map_regs(VOTE_REGISTER, sizeof(ULONG), PAGE_READWRITE);
     if (!clocks || !wrapper || !spi->votes)
         goto done;
-    ULONG previous = read_reg(spi->votes, 8);
-    spi->added_votes = config->VoteMask & ~previous;
-    write_reg(spi->votes, 8, previous | config->VoteMask);
+    status = update_votes(spi, TRUE);
+    if (!NT_SUCCESS(status))
+        goto done;
     status = STATUS_IO_TIMEOUT;
     for (ULONG attempt = 0; attempt < 200; ++attempt) {
-        if (UkeSpiIsBranchClockReady(read_reg(clocks, 0x3bc), 0) &&
+        if (UkeSpiIsBranchClockReady(read_reg(clocks, 0), 0) &&
             UkeSpiIsBranchClockReady(read_reg(wrapper, 0x08), 0) &&
             UkeSpiIsBranchClockReady(read_reg(wrapper, 0x18), 0) &&
             UkeSpiIsBranchClockReady(read_reg(wrapper, 0x00), 1) &&
@@ -141,7 +202,7 @@ static NTSTATUS enable_clocks(MUYU_SPI *spi, const UKE_SPI_HW_CONFIG *config)
     if (!NT_SUCCESS(status))
         goto done;
     progress(spi, 2);
-    ULONG rcg = config->CmdRcgrOffset & (PAGE_SIZE - 1);
+    ULONG rcg = config->CmdRcgrOffset - config->HaltRegOffset;
     ULONG rate = 0;
     if (read_reg(clocks, rcg + UKE_RCG2_DFS_CTRL_OFFSET) & UKE_RCG2_DFS_EN) {
         for (ULONG slot = 0; slot < UKE_RCG2_DFS_SLOTS; ++slot) {
@@ -164,9 +225,9 @@ static NTSTATUS enable_clocks(MUYU_SPI *spi, const UKE_SPI_HW_CONFIG *config)
     spi->clock_config = UkeSpiCalcClkCfg(rate, SPI_HZ, 1, NULL);
 done:
     if (wrapper)
-        MmUnmapIoSpace(wrapper, PAGE_SIZE);
+        MmUnmapIoSpace(wrapper, WRAPPER_CLOCK_SIZE);
     if (clocks)
-        MmUnmapIoSpace(clocks, PAGE_SIZE);
+        MmUnmapIoSpace(clocks, CLOCK_SIZE);
     return status;
 }
 
@@ -176,6 +237,7 @@ static NTSTATUS PrepareHardware(WDFDEVICE device, WDFCMRESLIST raw, WDFCMRESLIST
     BOOLEAN found = FALSE;
     UNREFERENCED_PARAMETER(raw);
     RtlZeroMemory(spi, FIELD_OFFSET(MUYU_SPI, dma));
+    spi->deferred_votes = 0;
     progress(spi, 1);
     for (ULONG index = 0; index < WdfCmResourceListGetCount(translated); ++index) {
         PCM_PARTIAL_RESOURCE_DESCRIPTOR resource = WdfCmResourceListGetDescriptor(translated, index);
@@ -276,13 +338,14 @@ static NTSTATUS start_engine(WDFDEVICE device, MUYU_SPI *spi)
     UKE_SPI_HW_CONFIG config;
     if (!UkeSpiLookupHardwareConfig(ENGINE_BASE, &config) ||
         config.SeIndex != 4 || config.PinCount != 4 || config.VoteRegOffset != 0x52008 ||
-        config.VoteMask != 0x043c0000 || config.CmdRcgrOffset != 0x183c8)
+        config.VoteMask != (SPI4_VOTE | WRAPPER_VOTES) ||
+        config.HaltRegOffset != 0x183bc || config.CmdRcgrOffset != 0x183c8)
         return STATUS_DEVICE_CONFIGURATION_ERROR;
     NTSTATUS status = enable_clocks(spi, &config);
     if (!NT_SUCCESS(status))
         return status;
     progress(spi, 3);
-    spi->engine = map_regs(ENGINE_BASE, PAGE_SIZE);
+    spi->engine = map_regs(ENGINE_BASE, PAGE_SIZE, PAGE_READWRITE);
     if (!spi->engine)
         return STATUS_INSUFFICIENT_RESOURCES;
     PULONG engine = spi->engine;
@@ -331,7 +394,7 @@ static NTSTATUS start_engine(WDFDEVICE device, MUYU_SPI *spi)
         spi->tx_depth > FIFO_LIMIT || spi->rx_depth > FIFO_LIMIT)
         return STATUS_NOT_SUPPORTED;
     progress(spi, 4);
-    spi->pins = map_regs(PIN_BASE, 4 * PAGE_SIZE);
+    spi->pins = map_regs(PIN_BASE, 4 * PAGE_SIZE, PAGE_READWRITE);
     spi->buffer = ExAllocatePool2(POOL_FLAG_NON_PAGED, MAX_TRANSFER, 'ipSM');
     if (!spi->pins || !spi->buffer)
         return STATUS_INSUFFICIENT_RESOURCES;
@@ -412,8 +475,8 @@ static void stop_engine(MUYU_SPI *spi)
     }
     if (spi->votes) {
         if (spi->added_votes)
-            write_reg(spi->votes, 8, read_reg(spi->votes, 8) & ~spi->added_votes);
-        MmUnmapIoSpace(spi->votes, PAGE_SIZE);
+            record(L"VotesReleaseStatus", update_votes(spi, FALSE));
+        MmUnmapIoSpace(spi->votes, sizeof(ULONG));
     }
     if (spi->buffer)
         ExFreePoolWithTag(spi->buffer, 'ipSM');
@@ -437,6 +500,8 @@ static NTSTATUS EnterD0(WDFDEVICE device, WDF_POWER_DEVICE_STATE previous)
     record(L"FrameUs", 0);
     record(L"FastFrameUs", 0);
     record(L"FastRead", 0);
+    record(L"FastSamples", 0);
+    record(L"FastTimeoutBytes", 0);
     record(L"Loop", STATUS_NOT_SUPPORTED);
     NTSTATUS status = start_engine(device, spi);
     if (!NT_SUCCESS(status)) {
@@ -615,49 +680,121 @@ static NTSTATUS dma_loopback(MUYU_SPI *spi)
     return status;
 }
 
+#ifdef _ARM64_
+__declspec(noinline)
+#endif
+static NTSTATUS gpio_exchange_fast(PULONG pins, PUCHAR buffer, ULONGLONG start,
+    PULONG completed, PULONG longest_block_us)
+{
+    volatile ULONG *clock = pins + (PIN_CLOCK + PIN_DATA) / sizeof(ULONG);
+    volatile ULONG *miso = pins + (PIN_MISO + PIN_DATA) / sizeof(ULONG);
+#if defined(_ARM64_) && defined(ARM64_PREVENT_REGISTER_WRITEBACK)
+    ARM64_PREVENT_REGISTER_WRITEBACK(ULONG, clock);
+    ARM64_PREVENT_REGISTER_WRITEBACK(ULONG, miso);
+#endif
+    ULONGLONG counter, previous = start, longest = 0;
+    ULONG index = 0;
+    MemoryBarrier();
+    while (index < TOUCH_READ_BYTES) {
+        ULONG count = min(GPIO_BLOCK_BYTES, TOUCH_READ_BYTES - index);
+        PUCHAR cursor = buffer + index;
+        index += count;
+        do {
+            ULONG input = 0;
+            for (ULONG bit = 0; bit < 8; ++bit) {
+                WRITE_FIXED_PIN(clock, PIN_HIGH);
+                MemoryBarrier();
+                ULONG sample = READ_FIXED_PIN(miso);
+                MemoryBarrier();
+                WRITE_FIXED_PIN(clock, 0);
+                input |= (sample & 1U) << (7U - bit);
+            }
+            *cursor++ = (UCHAR)input;
+        } while (--count);
+        ULONGLONG now = KeQueryInterruptTimePrecise(&counter);
+        if (now - start >= GPIO_TIMEOUT_TICKS) {
+            *completed = index;
+            return STATUS_IO_TIMEOUT;
+        }
+        if (now - previous > longest)
+            longest = now - previous;
+        previous = now;
+    }
+    *longest_block_us = (ULONG)(longest / 10);
+    return STATUS_SUCCESS;
+}
+
+static void gpio_frame_stats(MUYU_SPI *spi, ULONG elapsed, ULONG longest_block_us, BOOLEAN valid)
+{
+    if (!spi->window_frames) {
+        spi->window_min_us = elapsed;
+        spi->window_max_us = elapsed;
+        spi->window_block_us = 0;
+        spi->window_total_us = 0;
+        spi->window_bad = 0;
+    }
+    ++spi->window_frames;
+    spi->window_bad += !valid;
+    spi->window_total_us += elapsed;
+    if (elapsed < spi->window_min_us)
+        spi->window_min_us = elapsed;
+    if (elapsed > spi->window_max_us)
+        spi->window_max_us = elapsed;
+    if (longest_block_us > spi->window_block_us)
+        spi->window_block_us = longest_block_us;
+    if (spi->window_frames < FAST_WINDOW_FRAMES && spi->fast_frame)
+        return;
+    if (!spi->logged_window || !spi->fast_frame) {
+        record(L"FastMinUs", spi->window_min_us);
+        record(L"FastMeanUs", (ULONG)(spi->window_total_us / spi->window_frames));
+        record(L"FastMaxUs", spi->window_max_us);
+        record(L"FastBlockMaxUs", spi->window_block_us);
+        record(L"FastBadHeaders", spi->window_bad);
+        record(L"FastSamples", spi->window_frames);
+        spi->logged_window = TRUE;
+    }
+    spi->window_frames = 0;
+}
+
 static NTSTATUS gpio_exchange(MUYU_SPI *spi, ULONG length, BOOLEAN reading)
 {
     PULONG pins = spi->pins;
     BOOLEAN frame = reading && length == TOUCH_READ_BYTES;
     BOOLEAN fast = frame && spi->fast_frame;
+    ULONG completed = 0, longest_block_us = 0;
     ULONGLONG counter;
     ULONGLONG start = KeQueryInterruptTimePrecise(&counter);
     NTSTATUS status = STATUS_SUCCESS;
     write_reg(pins, PIN_SELECT + PIN_DATA, 0);
-    if (fast)
-        MemoryBarrier();
-    for (ULONG index = 0; index < length; ++index) {
-        UCHAR output = reading ? 0 : spi->buffer[index];
-        UCHAR input = 0;
-        for (ULONG bit = 0x80; bit; bit >>= 1) {
-            if (fast) {
-                PULONG clock = pins + (PIN_CLOCK + PIN_DATA) / sizeof(ULONG);
-                WRITE_REGISTER_NOFENCE_ULONG(clock, PIN_HIGH);
-                MemoryBarrier();
-                input = (UCHAR)((input << 1) |
-                    (READ_REGISTER_NOFENCE_ULONG(pins + (PIN_MISO + PIN_DATA) / sizeof(ULONG)) & 1U));
-                MemoryBarrier();
-                WRITE_REGISTER_NOFENCE_ULONG(clock, 0);
-                continue;
+    if (fast) {
+        status = gpio_exchange_fast(pins, spi->buffer, start, &completed, &longest_block_us);
+    } else {
+        for (ULONG index = 0; index < length; ++index) {
+            UCHAR output = reading ? 0 : spi->buffer[index];
+            UCHAR input = 0;
+            for (ULONG bit = 0x80; bit; bit >>= 1) {
+                if (!reading)
+                    write_reg(pins, PIN_MOSI + PIN_DATA, (output & bit) ? PIN_HIGH : 0);
+                write_reg(pins, PIN_CLOCK + PIN_DATA, PIN_HIGH);
+                if (reading)
+                    input = (UCHAR)((input << 1) | (read_reg(pins, PIN_MISO + PIN_DATA) & 1U));
+                write_reg(pins, PIN_CLOCK + PIN_DATA, 0);
             }
-            if (!reading)
-                write_reg(pins, PIN_MOSI + PIN_DATA, (output & bit) ? PIN_HIGH : 0);
-            write_reg(pins, PIN_CLOCK + PIN_DATA, PIN_HIGH);
             if (reading)
-                input = (UCHAR)((input << 1) | (read_reg(pins, PIN_MISO + PIN_DATA) & 1U));
-            write_reg(pins, PIN_CLOCK + PIN_DATA, 0);
-        }
-        if (reading)
-            spi->buffer[index] = input;
-        if ((index & 63U) == 63U && KeQueryInterruptTimePrecise(&counter) - start >= 4000000ULL) {
-            status = STATUS_IO_TIMEOUT;
-            break;
+                spi->buffer[index] = input;
+            if ((index & (GPIO_BLOCK_BYTES - 1U)) == GPIO_BLOCK_BYTES - 1U &&
+                KeQueryInterruptTimePrecise(&counter) - start >= GPIO_TIMEOUT_TICKS) {
+                status = STATUS_IO_TIMEOUT;
+                break;
+            }
         }
     }
     write_reg(pins, PIN_SELECT + PIN_DATA, PIN_HIGH);
     write_reg(pins, PIN_MOSI + PIN_DATA, 0);
     if (!NT_SUCCESS(status)) {
         spi->failed = TRUE;
+        if (fast)
+            record(L"FastTimeoutBytes", completed);
         record(L"Length", length);
         record(L"Error", status);
     } else if (frame) {
@@ -682,6 +819,8 @@ static NTSTATUS gpio_exchange(MUYU_SPI *spi, ULONG length, BOOLEAN reading)
             spi->fast_frame = FALSE;
             record(L"FastRead", 0);
         }
+        if (fast)
+            gpio_frame_stats(spi, elapsed, longest_block_us, valid);
     } else if (reading && !spi->logged_read && length >= 4) {
         spi->logged_read = TRUE;
         record(L"ProbeBytes", ((ULONG)spi->buffer[0] << 24) | ((ULONG)spi->buffer[1] << 16) |

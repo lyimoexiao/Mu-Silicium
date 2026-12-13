@@ -41,10 +41,29 @@ static DeviceGroup groups[] = {
     {L"GPIO",   L"ACPI\\QCOM050D\\", NULL},
     {L"SPI4",   L"ACPI\\QCOM060E\\", NULL},
     {L"Touch",  L"ACPI\\NTTS3653\\", NULL},
-    {L"HID",    L"HID\\",            NULL}
+    {L"HID",    L"HID\\",            NULL},
+    {L"I2C0",   L"ACPI\\MYUI0000\\", NULL},
+    {L"I2C3",   L"ACPI\\MYUI0003\\", NULL},
+    {L"I2C8",   L"ACPI\\MYUI0008\\", NULL},
+    {L"I2C11",  L"ACPI\\MYUI000B\\", NULL},
+    {L"I2C12",  L"ACPI\\MYUI000C\\", NULL},
+    {L"Kbd",    L"ACPI\\MYUK0001\\", NULL},
+    {L"UART5",  L"ACPI\\QCOM0616\\", NULL},
+    {L"UART10", L"ACPI\\MYUU0010\\", NULL},
+    {L"Hall",   L"ACPI\\MYUH0001\\", NULL},
+    {L"TSENS",  L"ACPI\\MYUT0002\\", NULL},
+    {L"Power",  L"ACPI\\MYUP0001\\", NULL},
+    {L"Light",  L"ACPI\\MYUL0001\\", NULL},
+    {L"AmpID",  L"ACPI\\MYUM0001\\", NULL},
+    {L"ADSP",   L"ACPI\\MYUA0001\\", NULL},
+    {L"GPU",    L"ACPI\\MYUG0735\\", NULL},
+    {L"WLAN",   L"PCI\\VEN_17CB&DEV_1107", NULL},
+    {L"PCI",    L"PCI\\",            NULL}
 };
 
-static wchar_t report[3072];
+enum { device_columns = 4, device_rows = (_countof(groups) + device_columns - 1) / device_columns };
+
+static wchar_t report[6144];
 static wchar_t diagnostics[224];
 static wchar_t ports[40];
 static HFONT font;
@@ -110,7 +129,7 @@ static DWORD save_iort(const wchar_t *volume)
     return status;
 }
 
-static BOOL append_snapshot(const wchar_t *volume, DWORD *error)
+static BOOL diagnostic_volume(const wchar_t *volume, DWORD *error)
 {
     wchar_t path[MAX_PATH], filesystem[32];
     swprintf(path, _countof(path), L"%lsmuyu-boot.log", volume);
@@ -130,8 +149,40 @@ static BOOL append_snapshot(const wchar_t *volume, DWORD *error)
     }
     if (_wcsicmp(filesystem, L"FAT32"))
         return FALSE;
-    swprintf(path, _countof(path), L"%lssources\\boot.wim", volume);
-    if (GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES)
+    const wchar_t *required[] = {L"muyu-diag.tag", L"sources\\boot.wim"};
+    for (size_t index = 0; index < _countof(required); ++index) {
+        swprintf(path, _countof(path), L"%ls%ls", volume, required[index]);
+        DWORD attributes = GetFileAttributesW(path);
+        if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_DIRECTORY))
+            return FALSE;
+    }
+    return TRUE;
+}
+
+static int diagnostic_drive(void)
+{
+    DWORD mask = GetLogicalDrives();
+    DWORD error = ERROR_NOT_FOUND;
+    wchar_t volume[] = L"C:\\";
+    char selected = 0;
+    for (unsigned index = 2; index < 26; ++index) {
+        volume[0] = (wchar_t)(L'A' + index);
+        if (!(mask & (1UL << index)) || volume[0] == L'X' || !diagnostic_volume(volume, &error))
+            continue;
+        if (selected)
+            return ERROR_DUP_NAME;
+        selected = (char)volume[0];
+    }
+    if (!selected)
+        return (int)error;
+    printf("%c:\n", selected);
+    return 0;
+}
+
+static BOOL append_snapshot(const wchar_t *volume, DWORD *error)
+{
+    wchar_t path[MAX_PATH];
+    if (!diagnostic_volume(volume, error))
         return FALSE;
     swprintf(path, _countof(path), L"%lsmuyu-pe.log", volume);
     HANDLE log = CreateFileW(path, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
@@ -140,7 +191,7 @@ static BOOL append_snapshot(const wchar_t *volume, DWORD *error)
         *error = GetLastError();
         return FALSE;
     }
-    char text[8192];
+    char text[sizeof(report) * 2];
     int bytes = WideCharToMultiByte(CP_UTF8, 0, report, -1, text, sizeof(text), NULL, NULL);
     DWORD written;
     BOOL saved = bytes > 1 && WriteFile(log, text, bytes - 1, &written, NULL) && written == (DWORD)bytes - 1;
@@ -184,8 +235,8 @@ static BOOL save_snapshot(void)
     wchar_t volume[MAX_PATH];
     DWORD error = ERROR_NOT_FOUND;
     log_status(ERROR_IO_PENDING);
-    BOOL saved = append_snapshot(L"\\\\?\\GLOBALROOT\\Device\\Harddisk0\\Partition33\\", &error);
-    HANDLE search = saved ? INVALID_HANDLE_VALUE : FindFirstVolumeW(volume, _countof(volume));
+    BOOL saved = FALSE;
+    HANDLE search = FindFirstVolumeW(volume, _countof(volume));
     if (search != INVALID_HANDLE_VALUE) {
         do {
             saved = append_snapshot(volume, &error);
@@ -203,12 +254,18 @@ static BOOL save_snapshot(void)
 typedef struct {
     const wchar_t *console;
     DWORD pid;
+    HANDLE process;
     HWND frame;
     ULONGLONG settle_until;
+    const wchar_t *state;
+    DWORD status;
 } Manager;
 
 static Manager managers[] = {{L"devmgmt.msc"}, {L"diskmgmt.msc"}};
 static ULONGLONG deadline;
+static HWND panes[2];
+static wchar_t disks[8192];
+static wchar_t edid_info[128];
 
 static RECT manager_area(size_t index)
 {
@@ -222,15 +279,57 @@ static RECT manager_area(size_t index)
     return area;
 }
 
+static void manager_status(Manager *manager, const wchar_t *state, DWORD status)
+{
+    manager->state = state;
+    manager->status = status;
+    HANDLE log = CreateFileW(L"X:\\muyu-mmc.log", FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE,
+        NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (log != INVALID_HANDLE_VALUE) {
+        char line[192];
+        int length = snprintf(line, sizeof(line), "[%llu ms] %ls pid=%lu %ls code=%08lX\r\n",
+            (unsigned long long)GetTickCount64(), manager->console, manager->pid, state, status);
+        DWORD written;
+        if (length > 0 && (size_t)length < sizeof(line))
+            WriteFile(log, line, (DWORD)length, &written, NULL);
+        CloseHandle(log);
+    }
+}
+
+static void fallback_pane(size_t index, const wchar_t *reason, DWORD status)
+{
+    Manager *manager = &managers[index];
+    manager_status(manager, reason, status);
+    if (manager->process)
+        CloseHandle(manager->process);
+    manager->process = NULL;
+    manager->pid = 0;
+    RECT area = manager_area(index);
+    panes[index] = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"Waiting for Plug and Play...",
+        WS_OVERLAPPEDWINDOW | WS_VISIBLE | WS_VSCROLL | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL,
+        area.left, area.top, area.right - area.left, area.bottom - area.top,
+        NULL, NULL, GetModuleHandleW(NULL), NULL);
+    if (panes[index])
+        SendMessageW(panes[index], WM_SETFONT, (WPARAM)font, TRUE);
+}
+
 static void launch_managers(void)
 {
     wchar_t system[MAX_PATH];
     UINT length = GetSystemDirectoryW(system, _countof(system));
-    if (!length || length >= _countof(system))
-        return;
+    deadline = GetTickCount64() + 60000;
     for (size_t index = 0; index < _countof(managers); ++index) {
         Manager *manager = &managers[index];
+        if (!length || length >= _countof(system)) {
+            fallback_pane(index, L"system-directory", ERROR_BAD_PATHNAME);
+            continue;
+        }
         wchar_t command[2 * MAX_PATH + 64];
+        swprintf(command, _countof(command), L"%ls\\%ls", system, manager->console);
+        if (GetFileAttributesW(command) == INVALID_FILE_ATTRIBUTES) {
+            fallback_pane(index, L"missing", GetLastError());
+            continue;
+        }
         swprintf(command, _countof(command), L"\"%ls\\mmc.exe\" \"%ls\\%ls\"", system, system, manager->console);
         STARTUPINFOW startup = {0};
         startup.cb = sizeof(startup);
@@ -244,11 +343,62 @@ static void launch_managers(void)
         PROCESS_INFORMATION process;
         if (CreateProcessW(NULL, command, NULL, NULL, FALSE, 0, NULL, system, &startup, &process)) {
             manager->pid = process.dwProcessId;
+            manager->process = process.hProcess;
             CloseHandle(process.hThread);
-            CloseHandle(process.hProcess);
-        }
+            manager_status(manager, L"starting", ERROR_SUCCESS);
+        } else
+            fallback_pane(index, L"launch-failed", GetLastError());
     }
-    deadline = GetTickCount64() + 60000;
+}
+
+static void refresh_panes(void)
+{
+    if (IsWindow(panes[0])) {
+        wchar_t previous[_countof(report)];
+        GetWindowTextW(panes[0], previous, _countof(previous));
+        if (wcscmp(previous, report))
+            SetWindowTextW(panes[0], report);
+    }
+    if (!IsWindow(panes[1]))
+        return;
+    wchar_t text[_countof(disks)] = L"Physical disks and partitions (read only)\r\n\r\n";
+    size_t used = wcslen(text);
+    for (unsigned disk = 0; disk < 32 && used + 128 < _countof(text); ++disk) {
+        wchar_t path[64];
+        swprintf(path, _countof(path), L"\\\\.\\PhysicalDrive%u", disk);
+        HANDLE handle = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+            NULL, OPEN_EXISTING, 0, NULL);
+        if (handle == INVALID_HANDLE_VALUE)
+            continue;
+        GET_LENGTH_INFORMATION length = {0};
+        DWORD bytes = 0;
+        DeviceIoControl(handle, IOCTL_DISK_GET_LENGTH_INFO, NULL, 0, &length, sizeof(length), &bytes, NULL);
+        used += swprintf(text + used, _countof(text) - used, L"Disk %u   %llu MiB\r\n",
+            disk, (unsigned long long)length.Length.QuadPart >> 20);
+        union {
+            DRIVE_LAYOUT_INFORMATION_EX layout;
+            BYTE buffer[65536];
+        } data;
+        if (DeviceIoControl(handle, IOCTL_DISK_GET_DRIVE_LAYOUT_EX, NULL, 0, data.buffer,
+                sizeof(data), &bytes, NULL)) {
+            for (DWORD index = 0; index < data.layout.PartitionCount && used + 128 < _countof(text); ++index) {
+                if (offsetof(DRIVE_LAYOUT_INFORMATION_EX, PartitionEntry) +
+                        (index + 1) * sizeof(PARTITION_INFORMATION_EX) > bytes)
+                    break;
+                const PARTITION_INFORMATION_EX *part = &data.layout.PartitionEntry[index];
+                if (!part->PartitionNumber)
+                    continue;
+                used += swprintf(text + used, _countof(text) - used, L"  %3lu  %9llu KiB  %.36ls\r\n",
+                    part->PartitionNumber, (unsigned long long)part->PartitionLength.QuadPart >> 10,
+                    part->PartitionStyle == PARTITION_STYLE_GPT ? part->Gpt.Name : L"MBR");
+            }
+        }
+        CloseHandle(handle);
+    }
+    if (wcscmp(disks, text)) {
+        lstrcpynW(disks, text, _countof(disks));
+        SetWindowTextW(panes[1], disks);
+    }
 }
 
 static BOOL CALLBACK find_frame(HWND window, LPARAM data)
@@ -281,12 +431,12 @@ static void layout(HWND window)
     int height = area.bottom - area.top;
     if (changed) {
         work_area = area;
-        int size = max(10, min(width / 85, height / 38));
+        int size = max(10, min(width / 86, height / (5 * (device_rows + 1))));
         if (font)
             DeleteObject(font);
         font = CreateFontW(-size, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
             OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, FIXED_PITCH, L"Consolas");
-        band_height = size * 7 + GetSystemMetrics(SM_CYCAPTION) + 12;
+        band_height = MulDiv(size, 7 * (device_rows + 1), 5) + GetSystemMetrics(SM_CYCAPTION) + 12;
         SetWindowPos(window, NULL, area.left, area.bottom - band_height, width, band_height,
             SWP_NOACTIVATE | SWP_NOZORDER);
         InvalidateRect(window, NULL, FALSE);
@@ -295,14 +445,35 @@ static void layout(HWND window)
     BOOL pending = FALSE;
     for (size_t index = 0; index < _countof(managers); ++index) {
         Manager *manager = &managers[index];
+        if (changed && IsWindow(panes[index])) {
+            RECT target = manager_area(index);
+            SendMessageW(panes[index], WM_SETFONT, (WPARAM)font, TRUE);
+            SetWindowPos(panes[index], NULL, target.left, target.top, target.right - target.left,
+                target.bottom - target.top, SWP_NOACTIVATE | SWP_NOZORDER);
+        }
         if (!manager->pid)
             continue;
         if (!manager->frame) {
+            DWORD wait = WaitForSingleObject(manager->process, 0);
+            if (wait != WAIT_TIMEOUT) {
+                DWORD code;
+                if (wait == WAIT_FAILED || !GetExitCodeProcess(manager->process, &code))
+                    code = GetLastError();
+                fallback_pane(index, L"early-exit", code);
+                continue;
+            }
             EnumWindows(find_frame, (LPARAM)manager);
             if (!manager->frame) {
+                if (now >= deadline) {
+                    fallback_pane(index, L"no-window", ERROR_TIMEOUT);
+                    continue;
+                }
                 pending = TRUE;
                 continue;
             }
+            CloseHandle(manager->process);
+            manager->process = NULL;
+            manager_status(manager, L"visible", ERROR_SUCCESS);
             manager->settle_until = now + 1500;
         }
         if (now <= manager->settle_until)
@@ -405,22 +576,85 @@ static void collect_diagnostics(void)
     BOOL test = GetFileAttributesW(L"X:\\Windows\\System32\\muyu-touch-test") != INVALID_FILE_ATTRIBUTES;
     if (fifo_test()) {
         swprintf(diagnostics, _countof(diagnostics),
-            L"THP10 %ls Step=%lu SPI=%08lX Touch=%ls %lu/%lu Err=%08lX Ports=%ls Cal=%lu Fast=%lu Active=%lums Bad=%lu FAT32=%ls",
+            L"THP13 %ls Step=%lu SPI=%08lX Touch=%ls %lu/%lu Err=%08lX Ports=%ls Rows=+%lu Cal=%lu Fast=%lu Active=%lums Bad=%lu DPI=%u FAT32=%ls",
             spi_value(L"GpioSpi") ? L"GPIO SPI" : spi_value(L"DmaBlocked") ? L"DMA off" :
                 (spi_value(L"Mode") & 1) ? L"DMA" : spi,
             spi_value(L"Stage"), spi_value(L"Error"),
             touch, touch_value(L"Load"), touch_value(L"Stage"), touch_value(L"Error"),
-            ports, touch_value(L"CalApplied"), spi_value(L"FastRead"),
-            (touch_value(L"ActiveUs") + 500) / 1000, touch_value(L"BadFrames"), log);
+            ports, touch_value(L"RawRowOffset"), touch_value(L"CalApplied"), spi_value(L"FastRead"),
+            (touch_value(L"ActiveUs") + 500) / 1000, touch_value(L"BadFrames"), GetDpiForSystem(), log);
         return;
     }
     swprintf(diagnostics, _countof(diagnostics), L"%ls   SPI=%ls   Touch=%ls   Ports=%ls   FAT32=%ls",
         test ? L"THP2" : L"Base", spi, touch, ports, log);
 }
 
+static void read_panel(DEVINST node)
+{
+    HKEY key;
+    BYTE bytes[1024];
+    DWORD size = sizeof(bytes);
+    if (CM_Open_DevNode_Key(node, KEY_READ, 0, RegDisposition_OpenExisting, &key, CM_REGISTRY_HARDWARE) != CR_SUCCESS)
+        return;
+    LONG result = RegGetValueW(key, NULL, L"EDID", RRF_RT_REG_BINARY, NULL, bytes, &size);
+    RegCloseKey(key);
+    if (result != ERROR_SUCCESS || size < 128 || memcmp(bytes, "\0\xff\xff\xff\xff\xff\xff\0", 8))
+        return;
+    BYTE sum = 0;
+    for (unsigned index = 0; index < 128; ++index)
+        sum += bytes[index];
+    swprintf(edid_info, _countof(edid_info), L"EDID=%02X%02X-%02X%02X Checksum=%u Size=%ux%ucm DTD=%ux%umm",
+        bytes[8], bytes[9], bytes[11], bytes[10], sum, bytes[21], bytes[22],
+        bytes[66] | ((bytes[68] & 0xf0) << 4), bytes[67] | ((bytes[68] & 15) << 8));
+}
+
+static void append_hardware_info(void)
+{
+    const wchar_t *thermal = L"SYSTEM\\CurrentControlSet\\Services\\uke_tsens\\Parameters\\Diag";
+    const wchar_t *hall = L"SYSTEM\\CurrentControlSet\\Services\\uke_hall\\Parameters";
+    const wchar_t *power = L"SYSTEM\\CurrentControlSet\\Services\\muyupower\\Parameters";
+    DISPLAY_DEVICEW display = {0}, monitor = {0};
+    display.cb = sizeof(display);
+    monitor.cb = sizeof(monitor);
+    for (DWORD index = 0; EnumDisplayDevicesW(NULL, index, &display, 0); ++index) {
+        if (display.StateFlags & DISPLAY_DEVICE_PRIMARY_DEVICE) {
+            EnumDisplayDevicesW(display.DeviceName, 0, &monitor, 0);
+            break;
+        }
+    }
+    UINT dpi = GetDpiForSystem();
+    size_t used = wcslen(report);
+    swprintf(report + used, _countof(report) - used,
+        L"Display=%dx%d Adapter=%.96ls Monitor=%.96ls DPI=%u Scale=%d%%\r\n%ls\r\n"
+        L"TSENS ResMask=%lx Enabled=%lx Valid=%lu MaxMilliC=%ld\r\n"
+        L"Hall Inputs=%lu Status=%08lX Raw=%lu LidClosed=%lu Tablet=%lu Reports=%lu\r\n"
+        L"Keys VHF=%08lX Valid=%lu Enabled=%lu Reports=%lu Failures=%lu RTC Valid=%lu Seconds=%lu\r\n"
+        L"GPIO SPI FastMinUs=%lu FastMeanUs=%lu FastMaxUs=%lu FastBlockMaxUs=%lu FastTimeoutBytes=%lu\r\n",
+        GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN), display.DeviceString, monitor.DeviceID,
+        dpi, MulDiv(dpi, 100, 96), edid_info,
+        driver_value(thermal, L"ResMask"), driver_value(thermal, L"EnabledMask"),
+        driver_value(thermal, L"ValidSensorCount"), (LONG)driver_value(thermal, L"MaxTempMilliC"),
+        driver_value(hall, L"HallGpioIoCount"), driver_value(hall, L"HallGpioReadStatus"),
+        driver_value(hall, L"HallCurrentRaw"), driver_value(hall, L"HallLidClosed"),
+        driver_value(hall, L"HallTabletMode"), driver_value(hall, L"HallReportCount"),
+        driver_value(power, L"KeysVhfStatus"), driver_value(power, L"KeysValid"),
+        driver_value(power, L"KeysEnabled"), driver_value(power, L"KeysReports"),
+        driver_value(power, L"KeysFailures"), driver_value(power, L"RtcValid"),
+        driver_value(power, L"RtcSeconds"), spi_value(L"FastMinUs"), spi_value(L"FastMeanUs"),
+        spi_value(L"FastMaxUs"), spi_value(L"FastBlockMaxUs"), spi_value(L"FastTimeoutBytes"));
+    for (size_t index = 0; index < _countof(managers); ++index) {
+        const Manager *manager = &managers[index];
+        used = wcslen(report);
+        if (manager->state)
+            swprintf(report + used, _countof(report) - used, L"MMC %ls %ls %08lX\r\n",
+                manager->console, manager->state, manager->status);
+    }
+}
+
 static BOOL collect(BOOL include_details)
 {
     lstrcpyW(ports, L"-");
+    lstrcpyW(edid_info, L"EDID unavailable");
     ULONG length;
     CONFIGRET result = CM_Get_Device_ID_List_SizeW(&length, NULL, CM_GETIDLIST_FILTER_PRESENT);
     wchar_t *ids = result == CR_SUCCESS ? calloc(length, sizeof(wchar_t)) : NULL;
@@ -451,6 +685,8 @@ static BOOL collect(BOOL include_details)
             service[0] = 0;
         if (include_details && (flags & DN_STARTED) && !_wcsnicmp(id, L"USB\\ROOT_HUB", 12))
             query_ports(id);
+        if (include_details && !_wcsnicmp(id, L"DISPLAY\\", 8))
+            read_panel(node);
         for (size_t index = 0; index < _countof(groups); ++index) {
             DeviceGroup *group = &groups[index];
             if ((!group->prefix || _wcsnicmp(id, group->prefix, wcslen(group->prefix))) &&
@@ -509,6 +745,7 @@ static BOOL collect(BOOL include_details)
                 spi_value(L"RxStatus"), spi_value(L"TxCount"), spi_value(L"RxCount"), spi_value(L"Length"));
         else
             swprintf(report + used, _countof(report) - used, L"%ls\r\n", diagnostics);
+        append_hardware_info();
     }
     return TRUE;
 }
@@ -529,7 +766,7 @@ static void finish_calibration(HWND window)
 {
     KillTimer(window, 1);
     arm_target(0);
-    BOOL valid = sample_count == 5 && (fit_mapping(samples, 0, &mapping) || fit_mapping(samples, 1, &mapping));
+    BOOL valid = sample_count == 5 && fit_mapping(samples, &mapping);
     BOOL saved = valid && RegSetKeyValueW(HKEY_LOCAL_MACHINE, touch_key, L"CalMatrix", REG_BINARY,
         &mapping, sizeof(mapping)) == ERROR_SUCCESS;
     calibration_result = saved ? L"校准完成，下一次触摸生效" :
@@ -548,8 +785,8 @@ static void finish_calibration(HWND window)
         used += length;
     }
     swprintf(report + used, _countof(report) - used,
-        L"THP10 CalCount=%lu Fit=%d Saved=%d Half=%d Q16=%d,%d,%d,%d,%d,%d\r\n",
-        sample_count, valid, saved, mapping.swap_halves, mapping.horizontal[0], mapping.horizontal[1],
+        L"THP13 CalCount=%lu Fit=%d Saved=%d Version=%d Q16=%d,%d,%d,%d,%d,%d\r\n",
+        sample_count, valid, saved, mapping.version, mapping.horizontal[0], mapping.horizontal[1],
         mapping.horizontal[2], mapping.vertical[0], mapping.vertical[1], mapping.vertical[2]);
     save_snapshot();
     if (!SetTimer(window, 2, 1800, NULL))
@@ -649,7 +886,7 @@ static void start_calibration(HWND owner)
     type.lpszClassName = L"MuyuCalibration";
     if (!RegisterClassW(&type))
         return;
-    HWND window = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, type.lpszClassName, L"muyu THP10",
+    HWND window = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, type.lpszClassName, L"muyu THP13",
         WS_POPUP | WS_VISIBLE, 0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN),
         owner, NULL, type.hInstance, NULL);
     if (window)
@@ -673,13 +910,15 @@ static LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM param, LPA
             if (save_snapshot())
                 ++saved_count;
         }
+        refresh_panes();
         InvalidateRect(window, NULL, FALSE);
         return 0;
     }
     if (message == WM_TIMER && param == 3) {
         if (GetTickCount64() >= deadline) {
             KillTimer(window, 3);
-        } else if (touch_value(L"CalibrationVersion") == 1 && touch_value(L"Stage") == 13 &&
+        } else if (touch_value(L"CalibrationVersion") == 2 && touch_value(L"RawRowOffset") == 20 &&
+            touch_value(L"Stage") == 13 &&
             !touch_value(L"CalApplied") && (FindWindowW(L"Shell_TrayWnd", NULL) || GetTickCount64() + 45000 >= deadline)) {
             KillTimer(window, 3);
             start_calibration(window);
@@ -696,10 +935,10 @@ static LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM param, LPA
         HGDIOBJ previous = SelectObject(context, font);
         for (int index = 0; index < (int)_countof(groups); ++index) {
             DeviceGroup *group = &groups[index];
-            int column = index / 4;
-            int row = index % 4;
-            RECT cell = {column * bounds.right / 3 + 8, row * bounds.bottom / 5,
-                (column + 1) * bounds.right / 3 - 4, (row + 1) * bounds.bottom / 5};
+            int column = index / device_rows;
+            int row = index % device_rows;
+            RECT cell = {column * bounds.right / device_columns + 8, row * bounds.bottom / (device_rows + 1),
+                (column + 1) * bounds.right / device_columns - 4, (row + 1) * bounds.bottom / (device_rows + 1)};
             wchar_t line[128];
             swprintf(line, _countof(line), L"%-5ls %u/%u %-14.14ls", group->label,
                 group->started, group->present, group->present ? group->driver : L"-");
@@ -710,7 +949,7 @@ static LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM param, LPA
                 group->present ? RGB(174, 236, 213) : RGB(168, 182, 200));
             DrawTextW(context, line, -1, &cell, DT_NOPREFIX | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
         }
-        RECT line = {8, 4 * bounds.bottom / 5, bounds.right - 4, bounds.bottom};
+        RECT line = {8, device_rows * bounds.bottom / (device_rows + 1), bounds.right - 4, bounds.bottom};
         SetTextColor(context, RGB(128, 202, 255));
         DrawTextW(context, diagnostics, -1, &line, DT_NOPREFIX | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
         if (!wcsncmp(report, L"PnP ", 4)) {
@@ -732,9 +971,12 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR args, int show
 {
     (void)previous;
     (void)show;
+    SetProcessDPIAware();
     size_t length = wcslen(args);
     while (length && (args[length - 1] == L' ' || args[length - 1] == L'\t'))
         args[--length] = 0;
+    if (!wcscmp(args, L"--diagnostic-drive"))
+        return diagnostic_drive();
     if (!wcscmp(args, L"--wait-spi") || !wcscmp(args, L"--wait-touch")) {
         BOOL spi = !wcscmp(args, L"--wait-spi");
         const wchar_t *service = spi ? (fifo_test() ? L"muyuspi" : L"qcspi") : L"nt36xxx";
@@ -762,7 +1004,6 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR args, int show
         fputws(report, stdout);
         return failed;
     }
-    SetProcessDPIAware();
     WNDCLASSW type = {0};
     type.hInstance = instance;
     type.lpfnWndProc = window_proc;
@@ -779,6 +1020,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR args, int show
     layout(window);
     if (!wcscmp(args, L"--launch")) {
         launch_managers();
+        collect(TRUE);
+        refresh_panes();
         SetTimer(window, 1, 100, NULL);
         if (fifo_test())
             SetTimer(window, 3, 1000, NULL);
@@ -790,6 +1033,9 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR args, int show
         TranslateMessage(&message);
         DispatchMessageW(&message);
     }
+    for (size_t index = 0; index < _countof(managers); ++index)
+        if (managers[index].process)
+            CloseHandle(managers[index].process);
     DeleteObject(font);
     return 0;
 }

@@ -1,48 +1,135 @@
-# muyu WinPE overlay
+# muyu ARM64 diagnostic WinPE
 
-This directory contains the files that are injected into `sources/boot.wim`
-for the Xiaomi Pad 7 Pro (`muyu`).
+THP13 starts from the Microsoft ARM64 ADK WinPE 26100 image for a FAT32
+USB drive. It works independently of the tablet's Android partitions.
+Use an empty local output directory for each build. Keep stock firmware,
+personal calibration, signing keys and Windows images outside Git.
 
-Build the native ARM64 launcher with Zig and patch the custom PECMD image
-from the repository root. Use a separate output file for each build.
+## Build and verify
+
+Use separate local checkouts for these inputs. Preserve upstream file
+line endings when cloning the reference trees, since several build
+scripts verify the original byte digests.
+
+| Local path | GitHub repository | Tested commit |
+| --- | --- | --- |
+| `drivers/muyu-touch` | `lyimoexiao/nt36532e_win` | `3bc530531dca2d8cb7263974cec79a878764a40d` |
+| `pe-work/uke-ref` | `MuxYang/uke-woa-repository` | `7051f4a6b0376fd01fc9b2f9d90ec65c7d826060` |
+| `pe-work/uke-latest` | `MuxYang/uke-woa-repository` | `f9953984fd1254c415e3fbd524ccf7cf45a3f283` |
+| `pe-work/uke-efi` | `MuxYang/Mu-Silicium-uke` | `739df8f9674268f9f167a7c53f81a0ddc8aef153` |
+| `pe-work/gpu/kmd` | `MuxYang/uke-woa-adreno732` | `72450021b60d7e5e748636610caaa2d409ac88fc` |
+
+Build the firmware with the pinned `Silicium-ACPI` submodule. The five
+I²C controllers require a `GCLK` method and each expects exactly two
+memory resources plus its own interrupt. The main table already includes
+the AWID connections. Loading the separate AWID SSDT would duplicate them.
+The driver scripts use the ARM64 WDK and SDK 10.0.26100.0. The touch
+build requires `novatek_nt36532_o81_fw_tm.bin` from the Tianma device.
+Keep the locally extracted ODM, vendor and DSP images outside the kit.
+See `Resources/Drivers` for each component's additional build inputs.
+
+Set `$adk` to the ADK `Windows Preinstallation Environment\arm64` folder.
+Use `$kit` for the local package directory. It contains `muyuspi`, the
+other signed packages in `drivers`, and `Muyu` for the ARM64 diagnostic
+tools and the optional `Graphics\Adreno735` package. `$cert` is the
+public certificate matching the package signer. The full kit check also
+requires the GPU package. It disassembles the active DSDT, checks shared
+and exclusive resources and verifies each INF against the board IDs.
+
+The WinPE build uses elevated DISM. Only the output BCD and offline
+certificate stores receive the test settings. Supply a matching ARM64
+Windows image for MMC and an ARM64 DXCore 26100.2454 for the optional
+graphics test. The importer checks pinned digests and PE dependencies.
+For a build without graphics omit `--dxcore` and the graphics folder,
+and pass `--without-graphics` to `check_muyu_resources.py`.
 
 ```powershell
-.\tools\build_muyu_devices.ps1 -Zig zig -CheckHost
-python tools/pe_patch.py --wim C:\WinPE\boot.wim --out pe-work\boot-muyu.wim --work pe-work\overlay
-.\wimlib\wimlib-imagex.exe verify pe-work\boot-muyu.wim
+.\tools\build_muyu_devices.ps1 -Zig zig -OutDir $kit -CheckHost
+python tools/check_muyu_spi.py --reference pe-work/uke-ref
+if ($LASTEXITCODE) { throw 'SPI clock check failed' }
+python tools/check_muyu_resources.py --packages $kit
+if ($LASTEXITCODE) { throw 'Resource check failed' }
+python tools/check_muyu_gclk.py "$kit\drivers\muyui2c\muyui2c.sys" "$kit\drivers\muyuspb\muyuspb.sys"
+if ($LASTEXITCODE) { throw 'Controller clock interface check failed' }
+$manual = 'muyupower','muyulight','muyuadsp','muyuspb','muyui2c','muyukbd','muyuuart5','muyuuart10','muyuawid'
+.\tools\build_muyu_winpe.ps1 -Arm64 $adk -Packages $kit -Certificate $cert `
+    -Manual $manual -Output pe-work\adk-base
+python tools/add_muyu_mmc.py --install $install --winpe pe-work\adk-base\Media\sources\boot.wim `
+    --monitor "$kit\muyu-devices.exe" --dxcore $dxcore --output pe-work\adk-test\boot.wim
+if ($LASTEXITCODE) { throw 'MMC integration failed' }
+.\wimlib\wimlib-imagex.exe verify pe-work\adk-test\boot.wim
 ```
 
-`-CheckHost` builds an x64 copy and checks read-only device enumeration.
-The patcher moves an existing startup entry to immediately after `winpeshl.exe`
-returns from `wpeinit`. With no such entry point it uses the Explorer shell
-line. The Microsoft diagnostic image has no PECMD and stays separate.
+Use the base `Media` tree with the **verified** second WIM replacing
+`sources\boot.wim` in a separate release copy. Both BCD RAM disk entries
+refer to this same path. Keep `muyu-diag.tag` and `muyu-boot.log` at
+the volume root. Do not add the historical PECMD overlay to this image.
 
-`muyu-pe-init.cmd` starts `muyu-devices.exe --launch` before any drive scan,
-WMI queries or DiskPart commands. Both MMC processes launch in parallel.
+## Startup and diagnostics
+
+`startnet.cmd` launches VDS and `muyu-devices.exe --launch` before
+`wpeinit`. Both MMC processes launch in parallel.
 Device Manager occupies the left half and Disk Management the right.
 The strip underneath shows started and present devices, the service name
 or a Device Manager problem code and NTSTATUS. It refreshes every three
 seconds. The launcher tracks its own MMC processes for up to one minute
-and adjusts the layout when the desktop work area changes.
+and adjusts the layout when the desktop work area changes. Each failed
+console gets its own read-only fallback pane.
 
-The full inventory goes to `muyu-pe.log` on the PE volume when it has a
-drive letter. Otherwise the script keeps the inventory on `X:`. The native
-logger first tries the test tablet's `Harddisk0\Partition33` path, then
-volume GUIDs and `GLOBALROOT\Device\HarddiskVolumeN` paths for hidden
-volumes. It appends snapshots and the test load log only
-to a FAT32 volume containing both `muyu-boot.log` and `sources\boot.wim`.
+The scripts use `muyu-devices.exe --diagnostic-drive` to identify one
+FAT32 drive with `muyu-diag.tag`, `muyu-boot.log` and `sources\boot.wim`.
+If no unique drive letter exists, script logs stay on the volatile `X:`
+RAM disk. The native logger can also use a hidden FAT32 volume with these
+files. It searches volume GUIDs and `GLOBALROOT\Device\HarddiskVolumeN`
+paths and appends snapshots to `muyu-pe.log`.
 The last row shows `FAT32=scan` during discovery and `FAT32=OK` after a successful write. A dash means
 there is no result yet. `E1168` means no matching volume was accessible.
 `muyu-devices.exe --report`
 prints one snapshot without writing to the PE partition.
 
-The overlay restores missing `storufs.sys` and `ufxsynopsys.sys` from the
-matching ARM64 packages in the input WIM's DriverStore. It leaves existing
-copies in place and requires a unique source for each missing file.
-Additional packages in `Drivers/` are staged under `X:\Drivers` for explicit
-testing.
+Only `muyuspi` and `nt36xxx` enter the offline DriverStore. They retain
+the GPIO fallback and raw 20-row rotation. Leave SE DMA disabled until
+the IOMMU route has been verified. The remaining twelve packages under
+`X:\Drivers` are for manual tests. The GPU kit is separate.
 
-## Boot driver matching
+`muyuspi` 1.0.0.9 checks the QUP0 vote register before and after writes.
+It preserves wrapper votes while another serial engine is active and
+rechecks deferred votes on later D0 cycles. `muyui2c` and `muyuspb`
+1.0.0.2 query the wrapper through ACPI. These packages and the UART
+drivers must remain readers of shared clock state. The SPI clock update
+assumes a single writer. An additional clock writer would need arbitration.
+`nt36xxx` 22.39.13.0 rotates matrix rows before contact detection,
+reserves contact IDs pending a lift and excludes pen packets from touch.
+
+| Command in ARM64 PE | Action and evidence |
+| --- | --- |
+| `muyu-pe-init adk` | Refresh inventory and SPI/touch status. Inspect `muyu-inventory.log`, `muyu-pe.log` and SetupAPI. |
+| `muyu-pe-init check` | Run `observe`, `muyu-sensors all` and `adk` in sequence. Save command exit codes in `muyu-check.log`. Check individual readings even when commands succeed. GPU, UART and I²C remain manual. |
+| `muyu-pe-init observe` | Load the ADSP and PMIC observers. Log passive SSC data, Type-C, BCL, S1B/S2B, buttons and RTC to `muyu-observe.log`. Missing backlight does not invalidate PMIC samples. |
+| `muyu-sensors all` | Probe GPIO 99/100, the Hall sensor and TSENS in `muyu-sensors.log`. |
+| `muyu-gpu-test run` | Attempt a single display handoff in this PE session and check D3D11 hardware render target readback. Save `muyu-gpu.log` and any available kernel logs. Display output can stop. Reboot PE for basic display. |
+
+The GPU test stages eight runtime files from `X:\Muyu\Graphics\Runtime`
+on the RAM disk. Existing system DLLs are never replaced. Normal boot
+uses Basic Display. D3D11 readback does not exercise composition or video
+decode. The manual test consumes a one-shot 3D request. External DP
+and direct retimer access are disabled in the kernel build. The GPU
+builder keeps the modified KMD sources, AGPL license and upstream notice
+in its local `source` directory. Keep those with the local test build.
+This repository omits the binary kit, UMDs and proprietary firmware.
+
+The I²C diagnostics default to `EnabledBuses=0` and `ArmOnce=0`.
+Keep them disabled until bus ownership, power and pins are confirmed.
+`aw-query.exe` targets amplifier identity only. UART, keyboard, ADSP,
+audio, camera, pen, wireless and graphics still need hardware work or
+validation. See the individual directories under `Resources/Drivers`.
+
+## Historical troubleshooting
+
+The following notes describe earlier experiments. Old BCD entries,
+QC SPI packages and PECMD test flags are not part of THP13.
+
+### Boot driver matching
 
 WinPE can bind drivers from its own DriverStore before the startup script
 runs. Both ARM64 images tested here (26100.1 and 26100.2605) contain these
@@ -74,7 +161,7 @@ The vendor Cliffs DTB uses clock ID 73 (`GCC_QUPV3_WRAP0_S4_CLK`) for
 physical engine, interrupt, pins and clock registers across the trees.
 Keep `_STR` unchanged for the older test entry.
 
-## Touch and USB tests
+### Touch and USB tests
 
 Build the ARM64 NT36532 package with KMDF 1.33 using `tools/build_muyu_touch.ps1`.
 Clone the `muyu` branch of `lyimoexiao/nt36532e_win` to `drivers/muyu-touch`
@@ -151,7 +238,7 @@ For manual loading, run `muyu-pe-init.cmd spi` to test the SPI driver.
 Run `muyu-pe-init.cmd touch` to load the SPI and touch drivers.
 The log records when each `drvload` call starts and returns.
 
-## SPI4 startup and touch diagnostics
+### SPI4 startup and touch diagnostics
 
 THP6 replaces the 8280 SPI package in a separate ARM64 PE. The `muyuspi`
 KMDF driver checks `ACPI\QCOM060E` memory resources against the muyu SPI4
@@ -447,12 +534,23 @@ DFP role and CC orientation on each check, no sink, no detected VBUS
 and no active source. UCSI role commands require an idle port. A PC
 connection skips the ADSP load. The firmware never forces VBUS.
 
-Test with an unpowered hub attached before boot, then repeat with the
-port empty and connect the hub at BootMenu. Compare `USB THP10 console
-connected`, `USB before dispatch`, `UCSI ADSP PIL`, `USB dispatch
-result`, `USB first poll window passed`, `TypeC Menu` and `USB Ready`.
-If the screen stays gray, disconnect the hub and reboot with the PC
-cable attached to retrieve both logs through Mass Storage.
+THP12.1 guards the muyu xHCI PCI emulation driver against probing a
+second host while the first controller is present. The build also keeps
+the USB configuration handles for each role across driver disconnects.
+The firmware still requests VBUS shutdown on host detach and disconnects
+the controller drivers. The ARM64 simulation uses mocked boot services
+and power callbacks. Real hub removal and reinsertion need hardware tests.
+
+For a baseline test, wait for BootMenu, disconnect the PC cable and
+connect the hub with the diagnostic USB stick. Wait 5–10 seconds and
+select USB Storage. Keep the stick connected while booting or writing
+logs. On a separate boot, try reconnecting an empty hub at BootMenu
+before adding the stick. Check `muyu-boot.log` on the stick for
+`USB THP12.1`, `USB single host guard=Success`, `TypeC Ready` and
+`USB Ready`. `ConfigHandles` counts all USB configuration handles,
+including the initial protocol. Repeated use of the same roles should
+leave this count stable. `Duplicate` counts blocked probes up to that
+log line. A later probe during USB Storage boot can appear only on screen.
 
 Windows USB-C role switching remains experimental. The Android DTS connects
 the USB controller to UCSI over PMIC GLINK. The `zeroHYH/muyu-mainline`

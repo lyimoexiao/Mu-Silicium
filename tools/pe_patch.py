@@ -67,12 +67,15 @@ def system_files(wim: Path) -> dict[str, str]:
     return {path.casefold(): path for path in paths}
 
 
-def restore_drivers(wim: Path, stage: Path, files: dict[str, str]) -> list[Path]:
+def restore_drivers(wim: Path, stage: Path, files: dict[str, str], hall: bool) -> list[Path]:
     restored = []
-    for name in ("storufs", "ufxsynopsys"):
+    packages = {"storufs": "storufs", "ufxsynopsys": "ufxsynopsys"}
+    if hall:
+        packages["vhf"] = "hidvhf"
+    for name, package in packages.items():
         if f"windows/system32/drivers/{name}.sys" in files:
             continue
-        pattern = rf"windows/system32/driverstore/filerepository/{name}\.inf_arm64_[0-9a-f]+/{name}\.sys"
+        pattern = rf"windows/system32/driverstore/filerepository/{package}\.inf_arm64_[0-9a-f]+/{name}\.sys"
         sources = [original for path, original in files.items() if re.fullmatch(pattern, path)]
         if len(sources) != 1:
             raise RuntimeError(f"expected one ARM64 DriverStore source for {name}, found {sources}")
@@ -112,6 +115,8 @@ def main() -> int:
     )
     parser.add_argument("--work", type=Path, default=REPO / "pe-work")
     parser.add_argument("--monitor", type=Path, default=REPO / "pe-work" / MONITOR)
+    parser.add_argument("--sensors", action="store_true",
+                        help="load muyu temperature and Hall test packages after touch setup")
     parser.add_argument("--touch-test", action="store_true",
                         help="load SPI and poll the NT36532E in a separate test PE")
     parser.add_argument("--fifo-test", type=Path, metavar="PACKAGE",
@@ -124,6 +129,13 @@ def main() -> int:
         raise SystemExit(f"WIM not found: {args.wim}")
     if args.fifo_test and not args.touch_test:
         parser.error("--fifo-test requires --touch-test")
+    if args.sensors:
+        if not args.fifo_test:
+            parser.error("--sensors requires --fifo-test")
+        for package in ("uke_gpio", "uke_hall", "uke_tsens"):
+            for suffix in ("sys", "inf", "cat"):
+                if not (args.drivers / package / f"{package}.{suffix}").is_file():
+                    parser.error(f"Missing {package}.{suffix}")
     spi = "muyuspi" if args.fifo_test else "qcspi8280"
     files = system_files(args.wim)
     store = "windows/system32/driverstore/filerepository/"
@@ -190,9 +202,11 @@ def main() -> int:
     system = target_pecmd.parent
     (system / INIT_NAME).write_text(args.init.read_text(encoding="ascii"), encoding="ascii", newline="\r\n")
     shutil.copy2(args.monitor, system / MONITOR)
-    additions = [target_pecmd, system / INIT_NAME, system / MONITOR, *restore_drivers(out, stage, files)]
+    additions = [target_pecmd, system / INIT_NAME, system / MONITOR,
+                 *restore_drivers(out, stage, files, (args.drivers / "uke_hall").is_dir())]
     removals = []
-    for name, enabled in (("muyu-touch-test", args.touch_test), ("muyu-spi-fifo", args.fifo_test)):
+    for name, enabled in (("muyu-touch-test", args.touch_test), ("muyu-spi-fifo", args.fifo_test),
+                          ("muyu-sensors", args.sensors)):
         if enabled:
             marker = system / name
             marker.write_bytes(b"NT36532E THP\r\n")
