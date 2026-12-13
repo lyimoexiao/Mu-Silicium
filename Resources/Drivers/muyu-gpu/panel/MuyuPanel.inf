@@ -8,9 +8,9 @@ CatalogFile=MuyuPanel.cat
 PnpLockdown=1
 
 [Manufacturer]
-%Provider%=Panel,NTarm64.10.0...26100
+%Provider%=Panel,NTarm64.10.0
 
-[Panel.NTarm64.10.0...26100]
+[Panel.NTarm64.10.0]
 %Device%=PanelInstall,ACPI\MYUD0001
 
 [PanelInstall.NT]

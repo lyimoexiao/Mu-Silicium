@@ -18,7 +18,9 @@ if /i "%~1"=="i2c" goto i2c
 if /i "%~1"=="wifi" goto wifi
 if /i "%~1"=="observe" goto observe
 if /i "%~1"=="check" goto check
+if /i "%~1"=="devices" goto devices
 if /i "%~1"=="off" goto poweroff
+if "%~1"=="" call :devices
 if "%~1"=="" if exist "%SystemRoot%\System32\muyu-touch-test" call :touchtest
 if "%~1"=="" if exist "%SystemRoot%\System32\muyu-sensors" call :sensors
 if /i "%~1"=="sensors" (
@@ -290,6 +292,91 @@ set "HALL=!errorlevel!"
 if not "!HALL!"=="0" exit /b !HALL!
 exit /b !THERMAL!
 
+:devices
+if /i not "%PROCESSOR_ARCHITECTURE%"=="ARM64" exit /b 2
+if /i not "%SystemRoot%"=="X:\Windows" exit /b 2
+reg query "HKLM\SYSTEM\CurrentControlSet\Control\MiniNT" >nul 2>&1 || exit /b 2
+call :destination
+set "LOG=%DEST%\muyu-devices.log"
+set "AUTOLOAD_RESULT=0"
+>>"%LOG%" echo ===== muyu THP19 signed device auto-load %DATE% %TIME% =====
+call :ensure MYUK0001 muyukbd muyui2c
+if errorlevel 1 set "AUTOLOAD_RESULT=1"
+call :ensure QCOM0616 muyuuart5
+if errorlevel 1 set "AUTOLOAD_RESULT=1"
+call :ensure MYUU0010 muyuuart10
+if errorlevel 1 set "AUTOLOAD_RESULT=1"
+call :ensure MYUL0001 muyulight
+if errorlevel 1 set "AUTOLOAD_RESULT=1"
+call :ensure MYUM0001 muyuawid
+if errorlevel 1 set "AUTOLOAD_RESULT=1"
+>>"%LOG%" echo Device auto-load result=!AUTOLOAD_RESULT!
+"%SystemRoot%\System32\muyu-devices.exe" --report >>"%LOG%" 2>&1
+exit /b !AUTOLOAD_RESULT!
+
+:device_state
+set "PRESENT="
+set "STARTED="
+set "BOUND="
+set "PROBLEM="
+for /f "tokens=1,2,3" %%A in ('"%SystemRoot%\System32\pnputil.exe" /enum-devices /instanceid "ACPI\%~1\0" /services 2^>nul') do (
+  if /i "%%A %%B"=="Instance ID:" set "PRESENT=1"
+  if /i "%%A %%B"=="Status: Started" set "STARTED=1"
+  if /i "%%A %%B"=="Problem Code:" set "PROBLEM=%%C"
+  if /i "%%A"=="Service:" set "BOUND=%%B"
+)
+exit /b 0
+
+:ensure
+set "ACPI_ID=%~1"
+set "PACKAGE=%~2"
+set "DEPENDENCY=%~3"
+>>"%LOG%" echo [%DATE% %TIME%] check ACPI\%ACPI_ID% package=%PACKAGE%
+if not exist "X:\Drivers\%PACKAGE%\%PACKAGE%.inf" (
+  >>"%LOG%" echo   missing package X:\Drivers\%PACKAGE%\%PACKAGE%.inf
+  exit /b 1
+)
+call :device_state %ACPI_ID%
+if not defined PRESENT (
+  >>"%LOG%" echo   not present
+  exit /b 0
+)
+if defined STARTED (
+  >>"%LOG%" echo   already started service=!BOUND!
+  exit /b 0
+)
+if not "!PROBLEM!"=="28" (
+  >>"%LOG%" echo   not auto-loadable problem=!PROBLEM! service=!BOUND!
+  exit /b 1
+)
+if not "%DEPENDENCY%"=="" (
+  "%SystemRoot%\System32\sc.exe" query "%DEPENDENCY%" 2>nul | "%SystemRoot%\System32\findstr.exe" /c:": 4 " >nul || (
+    >>"%LOG%" echo   dependency %DEPENDENCY% not running
+    exit /b 1
+  )
+)
+>>"%LOG%" echo   problem 28, loading package
+call :load %PACKAGE%
+if errorlevel 1 (
+  >>"%LOG%" echo   drvload failed
+  exit /b 1
+)
+"%SystemRoot%\System32\pnputil.exe" /scan-devices >>"%LOG%" 2>&1
+set "READY=0"
+for /l %%I in (1,1,10) do (
+  if "!READY!"=="0" (
+    call :device_state %ACPI_ID%
+    if defined STARTED if /i "!BOUND!"=="%PACKAGE%" set "READY=1"
+    if "!READY!"=="0" "%SystemRoot%\System32\ping.exe" -n 2 127.0.0.1 >nul 2>&1
+  )
+)
+if "!READY!"=="1" (
+  >>"%LOG%" echo   started service=%PACKAGE%
+  exit /b 0
+)
+>>"%LOG%" echo   load returned but device not started problem=!PROBLEM! service=!BOUND!
+exit /b 1
+
 :bind
 >X:\muyu-%~1.txt echo PnP
 "%SystemRoot%\System32\muyu-devices.exe" --wait-%~1
@@ -317,8 +404,8 @@ if not exist "X:\Drivers\%~1\*.inf" (
 for %%I in ("X:\Drivers\%~1\*.inf") do (
   echo [%DATE% %TIME%] drvload %%~nxI started>>"%LOG%"
   "%SystemRoot%\System32\drvload.exe" "%%~fI" >>"%LOG%" 2>&1
-  set "RESULT=!errorlevel!"
-  echo [%DATE% %TIME%] drvload %%~nxI returned !RESULT!>>"%LOG%"
-  if not "!RESULT!"=="0" exit /b !RESULT!
+  set "LOAD_RESULT=!errorlevel!"
+  echo [%DATE% %TIME%] drvload %%~nxI returned !LOAD_RESULT!>>"%LOG%"
+  if not "!LOAD_RESULT!"=="0" exit /b !LOAD_RESULT!
 )
 exit /b 0

@@ -93,6 +93,17 @@ try {
         & "$Wdk\bin\$version\x86\Inf2Cat.exe" "/driver:$driver" /os:10_GE_ARM64
         if ($LASTEXITCODE) { throw 'Panel Inf2Cat failed' }
     }
+    $catalogs = @(Get-ChildItem -LiteralPath $driver -Filter '*.cat' -File)
+    if ($catalogs.Count -ne 1) { throw 'Expected exactly one panel catalog' }
+    if ($catalogs[0].Name -cne 'MuyuPanel.cat') {
+        $temporary = Join-Path $driver 'MuyuPanel.cat.tmp'
+        Rename-Item -LiteralPath $catalogs[0].FullName -NewName 'MuyuPanel.cat.tmp'
+        Rename-Item -LiteralPath $temporary -NewName 'MuyuPanel.cat'
+    }
+    if (!(Test-Path -LiteralPath "$driver\MuyuPanel.cat") -or
+        (Get-ChildItem -LiteralPath $driver -Filter '*.cat' -File).Name -cne 'MuyuPanel.cat') {
+        throw 'Panel catalog does not match MuyuPanel.inf'
+    }
     Get-ChildItem -LiteralPath $package -Recurse -File | Get-FileHash
 } finally {
     foreach ($key in $oldEnv.Keys) { [Environment]::SetEnvironmentVariable($key, $oldEnv[$key]) }

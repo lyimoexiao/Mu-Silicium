@@ -60,7 +60,8 @@ static BOOLEAN ResourcesValid(const CM_RESOURCE_LIST *list)
 static BOOLEAN PostValid(const DXGK_DISPLAY_INFORMATION *post)
 {
     return post->Width == WidthPx && post->Height == HeightPx && post->Pitch == PitchBytes &&
-        post->PhysicAddress.QuadPart == FRAME_BASE && post->ColorFormat == D3DDDIFMT_X8R8G8B8;
+        post->PhysicAddress.QuadPart == FRAME_BASE &&
+        (post->ColorFormat == D3DDDIFMT_X8R8G8B8 || post->ColorFormat == D3DDDIFMT_A8R8G8B8);
 }
 
 static NTSTATUS Add(const PDEVICE_OBJECT pdo, PVOID *context)

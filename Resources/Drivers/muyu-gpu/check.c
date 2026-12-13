@@ -261,6 +261,13 @@ static int test_session(void)
 enum { SurfaceWidth = 257, SurfaceHeight = 113, TriangleLeft = 32, TriangleTop = 8,
        TriangleHeight = 96, TriangleWidth = 2 * TriangleHeight };
 
+typedef enum {
+    PerspectiveSpec,
+    PerspectiveAdreno735
+} PerspectiveProfile;
+
+static PerspectiveProfile perspective_profile;
+
 #ifndef MUYU_HOST_CONTROL
 static DWORD preview_pixels[SurfaceHeight][SurfaceWidth];
 static BOOL preview_painted;
@@ -423,15 +430,16 @@ static HRESULT draw_triangle(ID3D11Device *device, ID3D11DeviceContext *context,
     return status;
 }
 
-static DWORD triangle_color(UINT column, UINT row)
+static DWORD triangle_color(UINT column, UINT row, PerspectiveProfile profile)
 {
     if (column < TriangleLeft || row < TriangleTop) return 0;
     UINT horizontal = 2 * (column - TriangleLeft) + 1;
     UINT vertical = 2 * (2 * (row - TriangleTop) + 1);
     if (horizontal + vertical >= 2 * TriangleWidth) return 0;
-    UINT red = 4 * (2 * TriangleWidth - horizontal - vertical);
-    UINT green = 2 * horizontal;
-    UINT blue = vertical;
+    UINT remaining = 2 * TriangleWidth - horizontal - vertical;
+    UINT red = (profile == PerspectiveAdreno735 ? 6 : 4) * remaining;
+    UINT green = (profile == PerspectiveAdreno735 ? 3 : 2) * horizontal;
+    UINT blue = (profile == PerspectiveAdreno735 ? 2 : 1) * vertical;
     UINT total = red + green + blue;
     return 0xff000000u | ((255 * red + total / 2) / total) |
            (((255 * green + total / 2) / total) << 8) | (((255 * blue + total / 2) / total) << 16);
@@ -504,7 +512,7 @@ static HRESULT check_surface(ID3D11Device *device, ID3D11DeviceContext *context)
         for (UINT row = 0; SUCCEEDED(status) && row < desc.Height; ++row) {
             const DWORD *pixels = (const DWORD *)((BYTE *)mapped.pData + (size_t)row * mapped.RowPitch);
             for (UINT column = 0; column < desc.Width; ++column) {
-                DWORD expected = draw ? triangle_color(column, row) : clear;
+                DWORD expected = draw ? triangle_color(column, row, perspective_profile) : clear;
                 if (draw && expected) ++covered;
                 if (pixels[column] != expected && !(draw && expected && check_rgb(pixels[column], expected, &errors))) {
                     if (++errors.invalid <= 3)
@@ -606,7 +614,10 @@ int main(int argc, char **argv)
         wprintf(L"Adapter %ls vendor=%04x device=%04x flags=%x\n",
                 info.Description, info.VendorId, info.DeviceId, info.Flags);
         if (!(info.Flags & (DXGI_ADAPTER_FLAG_SOFTWARE | DXGI_ADAPTER_FLAG_REMOTE)) &&
-            wcsstr(info.Description, L"Adreno") && wcsstr(info.Description, L"735")) break;
+            wcsstr(info.Description, L"Adreno") && wcsstr(info.Description, L"735")) {
+            perspective_profile = PerspectiveAdreno735;
+            break;
+        }
         IDXGIAdapter1_Release(adapter);
         adapter = NULL;
     }
@@ -615,6 +626,8 @@ int main(int argc, char **argv)
                            &device, &level, &context);
     if (FAILED(status)) goto finish;
     wprintf(L"Feature level %04x\n", level);
+    wprintf(L"Triangle perspective profile=%ls\n",
+            perspective_profile == PerspectiveAdreno735 ? L"Adreno735" : L"spec");
     status = check_surface(device, context);
 #ifndef MUYU_HOST_CONTROL
     if (preview_ready) {

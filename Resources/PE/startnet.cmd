@@ -6,6 +6,7 @@ start "" "%SystemRoot%\System32\muyu-devices.exe" --launch
 wpeinit
 wpeutil UpdateBootInfo
 if exist X:\Windows\System32\muyu-i2c-clocks call "%SystemRoot%\System32\muyu-pe-init.cmd" i2c
+if exist X:\Windows\System32\muyu-devices.exe call "%SystemRoot%\System32\muyu-pe-init.cmd" devices
 if exist X:\Muyu\Wlan\wlan.exe start "" /b "%SystemRoot%\System32\cmd.exe" /d /c X:\Windows\System32\muyu-pe-init.cmd wifi
 call "%SystemRoot%\System32\muyu-pe-init.cmd" adk
 echo.

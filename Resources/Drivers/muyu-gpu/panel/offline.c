@@ -272,8 +272,11 @@ int main(void)
     wrong.Pitch += 4;
     CHECK(!PostValid(&wrong));
     wrong = post;
-    wrong.ColorFormat = D3DDDIFMT_A8R8G8B8;
+    wrong.ColorFormat = D3DDDIFMT_R8G8B8;
     CHECK(!PostValid(&wrong));
+    wrong = post;
+    wrong.ColorFormat = D3DDDIFMT_A8R8G8B8;
+    CHECK(PostValid(&wrong));
     armed = ticks;
     failedMap = TRUE;
     CHECK(!NT_SUCCESS(Start(&panel, NULL, &dx, &sources, &children)) && !panel.frame && !panel.key);

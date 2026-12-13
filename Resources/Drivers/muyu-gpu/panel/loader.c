@@ -316,19 +316,23 @@ static int Session(BOOL load, BOOL restore)
         Log(L"Cannot arm a fresh session. Restart RAM PE.");
         return 4;
     }
-    DWORD code = Tool(DRVLOAD, INF, 30000);
+    DWORD code = Tool(DRVLOAD, INF, 60000);
+    unsigned stable = 0;
+    if (!code) {
+        for (unsigned attempt = 0; attempt < 240; ++attempt) {
+            stable = Ready(key, render) ? stable + 1 : 0;
+            if (stable == 3) break;
+            Sleep(250);
+        }
+    }
+    Log(L"One-shot arm retained through the PnP start window");
     RegDeleteValueW(key, L"Arm");
     int result = 0;
     if (code == ERROR_TIMEOUT) {
         Log(L"Installation still pending. Avoid concurrent PnP operations. Restart RAM PE.");
         result = 8;
     } else {
-        unsigned stable = 0;
-        for (unsigned attempt = 0; !code && attempt < 40; ++attempt) {
-            stable = Ready(key, render) ? stable + 1 : 0;
-            if (stable == 3) break;
-            Sleep(250);
-        }
+        if (code) Log(L"drvload failed %lu", code);
         Diagnostics(key);
         if (code || stable != 3 || !Keep(key, render)) {
             Log(L"Test failed or visibility not confirmed. Releasing only MuyuPanel.");

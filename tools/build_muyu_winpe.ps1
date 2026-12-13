@@ -56,10 +56,11 @@ function Get-MuyuWinpeFiles([string]$Packages, [string[]]$Manual, [string]$Thumb
     $catalogs = @{}
     $sensors = 'uke_gpio','uke_hall','uke_tsens'
     $helpers = 'muyuspb','muyui2c','muyukbd','muyuuart5','muyuuart10'
+    $autoLoad = 'muyulight','muyuawid','muyukbd','muyuuart5','muyuuart10'
     $drivers = $sensors + $helpers + @('nt36xxx','muyupower','muyulight','muyuadsp','muyuawid')
     $folders = Get-MuyuPackageFolder "$Packages\drivers" -Directories $drivers
     $folders['muyuspi'] = $kit['muyuspi']
-    $required = @('muyuspi','nt36xxx') + $Manual
+    $required = @('muyuspi','nt36xxx') + $Manual + $autoLoad
     $selected = $required + $sensors
     foreach ($name in $required) {
         if (!$folders[$name]) { throw "Missing driver package: $name" }
@@ -256,7 +257,8 @@ try {
         } finally { $entry.Dispose() }
     }
     Copy-MuyuWinpeFiles $packageFiles $mount
-    foreach ($driver in 'muyuspi','nt36xxx') {
+    $offlineDrivers = 'muyuspi','nt36xxx','muyukbd','muyuuart5','muyuuart10','muyulight','muyuawid'
+    foreach ($driver in $offlineDrivers) {
         Invoke-WinpeTool dism @('/English', "/Image:$mount", '/Add-Driver', "/Driver:$mount\Drivers\$driver\$driver.inf")
     }
     Invoke-WinpeTool dism @('/English', "/Image:$mount", '/Get-Drivers', '/Format:Table')

@@ -458,7 +458,19 @@ def references(sequence):
     dsc = (ROOT / "Platforms/Xiaomi/muyuPkg/muyu.dsc").read_text(encoding="utf-8")
     for flag in ("PcdLogUsbDevices", "PcdMuyuPanelHandoff"):
         assert f".{flag}|TRUE" in dsc
-    print("PASS muyu DTS, MYUD0001 read-only resources, USB logging and panel PCDs")
+    inf = (PANEL / "MuyuPanel.inf").read_text(encoding="ascii")
+    assert "[Panel.NTarm64.10.0]" in inf and "NTarm64.10.0...26100" not in inf
+    assert "CatalogFile=MuyuPanel.cat" in inf and "ServiceBinary=%13%\\MuyuPanel.sys" in inf
+    assert inf.count("ACPI\\") == 1 and "ACPI\\MYUD0001" in inf and "MYUG" not in inf
+    loader = (PANEL / "loader.c").read_text(encoding="ascii")
+    assert "DisableAutoAcpiPostDeivce" in loader and "attempt < 240" in loader
+    assert loader.index('Tool(DRVLOAD') < loader.index('RegDeleteValueW(key, L"Arm")')
+    command = (ROOT / "Resources/PE/muyu-panel.cmd").read_text(encoding="ascii")
+    run = command.split(":run\n", 1)[1].split(":restore\n", 1)[0]
+    both = command.split(":check\n", 1)[1].split(":run\n", 1)[0]
+    assert "goto execute" in run and "muyu-gpu-test.cmd" not in run
+    assert 'muyu-gpu-test.cmd" run' in both
+    print("PASS muyu DTS, MYUD0001 read-only resources, USB logging, panel PCDs, exact INF catalog, arm lifetime and standalone run")
     old = ROOT / "pe-work/thp17/gpu/source"
     if old.is_dir():
         source = "\n".join((old / path).read_text(encoding="utf-8") for path in
@@ -689,6 +701,21 @@ def regression(library, sequence):
     return cases, risks
 
 
+def loader_run():
+    zig = next((ROOT / ".tools").glob("zig-*/zig.exe"))
+    source = ROOT / "pe-work/thp19/panel2/loader-run-replay.c"
+    output = source.with_suffix(".exe")
+    env = dict(os.environ, TEMP=str(OUT / "tmp"), TMP=str(OUT / "tmp"))
+    subprocess.run([zig, "cc", "-target", "x86_64-windows-gnu", "-O2", "-s",
+                    "-DUNICODE", "-D_UNICODE", f"-I{PANEL}", source, "-o", output,
+                    "-luser32", "-lgdi32"], env=env, check=True)
+    result = subprocess.run([output], cwd=source.parent, env=env,
+                            capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0, result.stderr
+    assert "PASS 3 loader run-path checks" in result.stderr, result.stderr
+    print("PASS loader run path with Adreno735 already running and a delayed PnP start retaining the arm")
+
+
 def main():
     if not __debug__:
         raise RuntimeError("Run without Python -O to enable assertions")
@@ -697,6 +724,7 @@ def main():
     references(sequence)
     library = build()
     print("PASS ARM64 product object and native x64 test DLL built using repository EDK2 headers")
+    loader_run()
     cases, risks = regression(library, sequence)
     evidence["sources"] = {path.relative_to(ROOT).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
                            for path in [BOOT / "MuyuPanel.c", PANEL / "handoff.h", PANEL / "panel.c"]}

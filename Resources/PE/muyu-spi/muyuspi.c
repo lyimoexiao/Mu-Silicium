@@ -110,6 +110,8 @@ typedef struct {
     ULONG max_us;
     ULONG block_us;
     ULONG bad_headers;
+    ULONG idle_frames;
+    ULONG idle_us;
 } GPIO_STATS;
 
 typedef struct {
@@ -153,6 +155,8 @@ typedef struct {
     ULONG shape_run;
     ULONG trial_reads;
     BOOLEAN touch_sum_seen;
+    BOOLEAN idle_cut;
+    ULONG idle_scan_mode;
     GPIO_STATS stats;
     BOOLEAN publish;
     DMA_BUFFER dma;
@@ -265,7 +269,8 @@ static VOID PublishStats(WDFWORKITEM work)
             {L"SlowBlocks", stats->slow_blocks},
             {L"FastMinUs", stats->min_us}, {L"FastMeanUs", stats->mean_us},
             {L"FastMaxUs", stats->max_us}, {L"FastBlockMaxUs", stats->block_us},
-            {L"FastBadHeaders", stats->bad_headers}, {L"FastSamples", stats->samples}
+            {L"FastBadHeaders", stats->bad_headers}, {L"FastSamples", stats->samples},
+            {L"EarlyIdle", stats->idle_frames}, {L"IdleUs", stats->idle_us}
         };
         for (ULONG index = 0; index < RTL_NUMBER_OF(fields); ++index) {
             UNICODE_STRING name;
@@ -412,6 +417,22 @@ static BOOLEAN setting_enabled(PCWSTR field)
     status = WdfRegistryQueryULong(key, &name, &enabled);
     WdfRegistryClose(key);
     return NT_SUCCESS(status) && enabled == 1;
+}
+
+static ULONG setting_value(PCWSTR field, ULONG fallback)
+{
+    WDFKEY key;
+    ULONG value = fallback;
+    UNICODE_STRING name;
+    RtlInitUnicodeString(&name, field);
+    NTSTATUS status = WdfDriverOpenParametersRegistryKey(WdfGetDriver(), KEY_QUERY_VALUE,
+        WDF_NO_OBJECT_ATTRIBUTES, &key);
+    if (NT_SUCCESS(status)) {
+        if (!NT_SUCCESS(WdfRegistryQueryULong(key, &name, &value)))
+            value = fallback;
+        WdfRegistryClose(key);
+    }
+    return value;
 }
 
 static NTSTATUS prepare_dma(WDFDEVICE device, DMA_BUFFER *dma)
@@ -650,6 +671,10 @@ static NTSTATUS EnterD0(WDFDEVICE device, WDF_POWER_DEVICE_STATE previous)
     record(L"FastRead", 0);
     record(L"FastSamples", 0);
     record(L"FastTimeoutBytes", 0);
+    record(L"EarlyIdle", 0);
+    record(L"IdleUs", 0);
+    record(L"IdleCut", 0);
+    record(L"IdleScanMode", 0);
     record(L"OrderedRead", 0);
     record(L"BarrierMedianUs", 0);
     record(L"OrderedMedianUs", 0);
@@ -659,7 +684,12 @@ static NTSTATUS EnterD0(WDFDEVICE device, WDF_POWER_DEVICE_STATE previous)
     record(L"Loop", STATUS_NOT_SUPPORTED);
     NTSTATUS status = start_engine(device, spi);
     spi->gpio_v14 = NT_SUCCESS(status) && spi->use_gpio && setting_enabled(L"AllowGpioV14");
+    spi->idle_scan_mode = setting_value(L"IdleScanMode", 2);
+    spi->idle_cut = NT_SUCCESS(status) && spi->gpio_v14 && spi->idle_scan_mode == 2 &&
+        setting_enabled(L"AllowIdleCut");
     record(L"GpioVariant", spi->gpio_v14);
+    record(L"IdleScanMode", spi->idle_scan_mode);
+    record(L"IdleCut", spi->idle_cut);
     if (!NT_SUCCESS(status)) {
         record(L"Error", status);
         stop_engine(spi);
@@ -843,7 +873,7 @@ static NTSTATUS dma_loopback(MUYU_SPI *spi)
 __declspec(noinline)
 #endif
 static NTSTATUS gpio_exchange_fast(PULONG pins, PUCHAR buffer, ULONGLONG start,
-    PULONG completed, PULONG longest_block_us, ULONG options, ULONG length)
+    PULONG completed, PULONG longest_block_us, ULONG options, ULONG length, BOOLEAN resume)
 {
     volatile ULONG *clock = pins + (PIN_CLOCK + PIN_DATA) / sizeof(ULONG);
     volatile ULONG *miso = pins + (PIN_MISO + PIN_DATA) / sizeof(ULONG);
@@ -855,7 +885,8 @@ static NTSTATUS gpio_exchange_fast(PULONG pins, PUCHAR buffer, ULONGLONG start,
     volatile ULONG *const input_pin = miso;
     ULONGLONG counter, previous = start, longest = 0;
     ULONG index = 0;
-    MemoryBarrier();
+    if (!resume)
+        MemoryBarrier();
     while (index < length) {
         ULONG count = min(GPIO_BLOCK_BYTES, length - index);
         PUCHAR cursor = buffer + index;
@@ -952,12 +983,12 @@ static void gpio_reject_read(MUYU_SPI *spi, ULONG reason)
 }
 
 static BOOLEAN gpio_check_frame(MUYU_SPI *spi, const UCHAR *header, BOOLEAN valid,
-    ULONG elapsed, ULONG block_us, ULONG length, BOOLEAN touch)
+    ULONG elapsed, ULONG block_us, ULONG length, BOOLEAN touch, BOOLEAN header_only)
 {
     GPIO_STATS *stats = &spi->stats;
     ULONG mode = spi->fast_frame ? spi->use_ordered : 2U;
     ULONG residue = 0;
-    ULONG reject = valid ? gpio_payload_status(header, length, &residue) : 1;
+    ULONG reject = !valid ? 1 : (header_only ? 0 : gpio_payload_status(header, length, &residue));
     ULONG words = header[8] | (header[9] << 8);
     ULONG subtype = header[56];
     UCHAR *confidence = &spi->confidence[words == 0x509U][subtype];
@@ -965,6 +996,8 @@ static BOOLEAN gpio_check_frame(MUYU_SPI *spi, const UCHAR *header, BOOLEAN vali
     BOOLEAN comparing = spi->trial_frames < 2 * GPIO_TRIAL_PAIRS;
     BOOLEAN shape_guard = stats->trial_guard == GPIO_GUARD_SHAPE && (comparing || mode == 1);
     ULONG fields = header[24] | (header[48] << 8) | (header[49] << 16) | ((ULONG)header[56] << 24);
+    if (header_only)
+        return FALSE;
     if (touch && !reject)
         spi->touch_sum_seen = TRUE;
     if (length == TOUCH_SHORT_BYTES && valid && !touch)
@@ -1182,6 +1215,10 @@ static NTSTATUS gpio_exchange(MUYU_SPI *spi, ULONG length, BOOLEAN reading)
     BOOLEAN short_read = reading && length == TOUCH_SHORT_BYTES;
     BOOLEAN frame = reading && (length == TOUCH_READ_BYTES || short_read);
     BOOLEAN fast = frame && spi->fast_frame;
+    BOOLEAN header_split = fast && spi->idle_cut &&
+        (length == TOUCH_READ_BYTES || length == TOUCH_SHORT_BYTES) &&
+        spi->logged_frame && !spi->probing && spi->trial_frames >= 2 * GPIO_TRIAL_PAIRS;
+    BOOLEAN header_only = FALSE;
 #if defined(_ARM64_) && defined(__clang__)
     if (fast && !spi->probing && spi->trial_frames < 2 * GPIO_TRIAL_PAIRS) {
         if (++spi->trial_reads > 4 * GPIO_TRIAL_PAIRS) {
@@ -1202,7 +1239,42 @@ static NTSTATUS gpio_exchange(MUYU_SPI *spi, ULONG length, BOOLEAN reading)
     NTSTATUS status = STATUS_SUCCESS;
     write_reg(pins, PIN_SELECT + PIN_DATA, 0);
     if (fast) {
-        status = gpio_exchange_fast(pins, spi->buffer, start, &completed, &longest_block_us, options, length);
+        if (header_split) {
+            ULONG first_completed = 0;
+            status = gpio_exchange_fast(pins, spi->buffer, start, &first_completed,
+                &longest_block_us, options, GPIO_HEADER_BYTES, FALSE);
+            if (first_completed)
+                completed = first_completed;
+            if (NT_SUCCESS(status)) {
+                PUCHAR header = spi->buffer + TOUCH_HEADER_OFFSET;
+                BOOLEAN valid = gpio_valid_header(header);
+                ULONG words = valid ? gpio_frame_words(header) : 0;
+                if (valid && words == 0x4bfU && header[56] == 3U &&
+                    header[24] == spi->idle_scan_mode) {
+                    for (ULONG index = GPIO_HEADER_BYTES; index < length; ++index)
+                        spi->buffer[index] = 0;
+                    completed = GPIO_HEADER_BYTES;
+                    header_only = TRUE;
+                } else if (!valid) {
+                    completed = GPIO_HEADER_BYTES;
+                } else {
+                    ULONG rest_completed = 0, rest_longest = 0;
+                    status = gpio_exchange_fast(pins, spi->buffer + GPIO_HEADER_BYTES, start,
+                        &rest_completed, &rest_longest, options, length - GPIO_HEADER_BYTES, TRUE);
+                    if (NT_SUCCESS(status))
+                        completed = length;
+                    else if (rest_completed)
+                        completed = GPIO_HEADER_BYTES + rest_completed;
+                    else
+                        completed = GPIO_HEADER_BYTES;
+                    if (rest_longest > longest_block_us)
+                        longest_block_us = rest_longest;
+                }
+            }
+        } else {
+            status = gpio_exchange_fast(pins, spi->buffer, start, &completed, &longest_block_us,
+                options, length, FALSE);
+        }
     } else {
         ULONG previous_output = MAXULONG;
         for (ULONG index = 0; index < length; ++index) {
@@ -1253,10 +1325,10 @@ static NTSTATUS gpio_exchange(MUYU_SPI *spi, ULONG length, BOOLEAN reading)
 #if defined(_ARM64_) && defined(__clang__)
         BOOLEAN probing = spi->probing != 0;
         drop = (spi->logged_frame || !words || mismatch) &&
-            gpio_check_frame(spi, header, valid, elapsed, longest_block_us, length, touch);
+            gpio_check_frame(spi, header, valid, elapsed, longest_block_us, length, touch, header_only);
 #endif
         BOOLEAN accepted = words && !mismatch && !drop;
-        BOOLEAN finger = accepted && header[56] == 3;
+        BOOLEAN finger = accepted && header[56] == 3 && !header_only;
 #if defined(_ARM64_) && defined(__clang__)
         if (finger && (spi->early_pending || (!fast && spi->logged_frame && !spi->fast_restored)))
             finger = gpio_touch_matrix(header);
@@ -1280,7 +1352,7 @@ static NTSTATUS gpio_exchange(MUYU_SPI *spi, ULONG length, BOOLEAN reading)
                 gpio_fail_recovery(spi);
             }
         }
-        spi->last_short_us = fast && short_read && accepted && !probing && !spi->stats.early_failures &&
+        spi->last_short_us = fast && short_read && accepted && !header_only && !probing && !spi->stats.early_failures &&
             spi->trial_frames == 2 * GPIO_TRIAL_PAIRS ? elapsed : 0;
         if (short_read) {
             if (++spi->stats.short_frames == 1)
@@ -1305,7 +1377,13 @@ static NTSTATUS gpio_exchange(MUYU_SPI *spi, ULONG length, BOOLEAN reading)
                 return status;
             }
 #endif
-            gpio_frame_stats(spi, elapsed, longest_block_us);
+            if (header_only) {
+                ++spi->stats.idle_frames;
+                spi->stats.idle_us = elapsed;
+                spi->publish = TRUE;
+            } else {
+                gpio_frame_stats(spi, elapsed, longest_block_us);
+            }
         }
     } else if (reading && !spi->logged_read && length >= 4) {
         spi->logged_read = TRUE;

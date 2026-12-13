@@ -25,7 +25,10 @@ typedef struct {
   MUYU_SCM   *Protocol;
   UINT64     Start;
   UINT32     Reads;
+  UINT32     Address;
   EFI_STATUS ReadStatus;
+  UINT64     Result0;
+  BOOLEAN    Blocked;
 } PDC_READER;
 
 STATIC BOOLEAN mPdcAttempted;
@@ -40,13 +43,17 @@ ScmRead (
   IN  MUYU_SCM *Protocol,
   IN  UINT32   Service,
   IN  UINT32   Argument,
-  OUT UINT32   *Result
+  OUT UINT32   *Result,
+  OUT UINT64   *Result0
   )
 {
   UINT64     Parameters[10] = { Argument };
-  UINT64     Results[4] = { 0, MAX_UINT64 };
+  UINT64     Results[4] = { 0, MAX_UINT64, 0, 0 };
   EFI_STATUS Status = Protocol->SipCall (Protocol, Service, 1, Parameters, Results);
 
+  if (Result0 != NULL) {
+    *Result0 = Results[0];
+  }
   if (Status != EFI_SUCCESS) {
     return EFI_ERROR (Status) ? Status : EFI_DEVICE_ERROR;
   }
@@ -134,7 +141,13 @@ ReadPdc (
     return Reader->ReadStatus;
   }
   Reader->Reads++;
-  Reader->ReadStatus = ScmRead (Reader->Protocol, MUYU_SCM_IO_READ, Address, Value);
+  Reader->Address = Address;
+  Reader->ReadStatus = ScmRead (Reader->Protocol, MUYU_SCM_IO_READ, Address, Value, &Reader->Result0);
+  if ((Reader->Reads == 1) &&
+      ((Reader->ReadStatus == EFI_DEVICE_ERROR) || (Reader->ReadStatus == EFI_UNSUPPORTED) ||
+       (Reader->ReadStatus == EFI_ACCESS_DENIED) || (Reader->ReadStatus == EFI_SECURITY_VIOLATION))) {
+    Reader->Blocked = TRUE;
+  }
   return Reader->ReadStatus;
 }
 
@@ -164,12 +177,22 @@ MuyuPdcInspect (
     Status = MuBootLogWrite (L"WLAN PDC single attempt");
   }
   if (Status == EFI_SUCCESS) {
-    Status = ScmRead (Reader.Protocol, MUYU_SCM_AVAILABLE, MUYU_SCM_IO_READ, &Available);
+    Status = ScmRead (Reader.Protocol, MUYU_SCM_AVAILABLE, MUYU_SCM_IO_READ, &Available, NULL);
   }
   Power = ((Status == EFI_SUCCESS) && (Available == 1)) ?
           MuyuPowerVerify (ReadPdc, &Reader) : MuyuPowerProbe (L"Ready");
-  UnicodeSPrint (Message, sizeof (Message), L"WLAN PDC SCM=%r Available=%u Reads=%u Power=%r Read=%r",
-                 Status, Available, Reader.Reads, Power, Reader.Reads == 0 ? EFI_NOT_STARTED : Reader.ReadStatus);
+  if (Reader.Reads != 0) {
+    UnicodeSPrint (Message, sizeof (Message),
+                   L"WLAN PDC SCM=%r Available=%u Reads=%u Power=%r Read=%r Addr=%x Result0=%lx%s",
+                   Status, Available, Reader.Reads, Power, Reader.ReadStatus, Reader.Address,
+                   Reader.Result0, Reader.Blocked ? L" PdcAccess=Blocked" : L"");
+  } else {
+    UnicodeSPrint (Message, sizeof (Message), L"WLAN PDC SCM=%r Available=%u Reads=%u Power=%r Read=%r",
+                   Status, Available, Reader.Reads, Power, EFI_NOT_STARTED);
+  }
   MuBootLogWrite (Message);
+  if (Reader.Blocked) {
+    return EFI_UNSUPPORTED;
+  }
   return (Reader.ReadStatus == EFI_SUCCESS) ? Power : Reader.ReadStatus;
 }
