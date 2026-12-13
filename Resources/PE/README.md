@@ -1,6 +1,6 @@
 # muyu ARM64 diagnostic WinPE
 
-THP16 starts from the Microsoft ARM64 ADK WinPE 26100 image for a FAT32
+THP17 starts from the Microsoft ARM64 ADK WinPE 26100 image for a FAT32
 USB drive. It works independently of the tablet's Android partitions.
 Use an empty local output directory for each build. Keep stock firmware,
 personal calibration, signing keys and Windows images outside Git.
@@ -13,7 +13,7 @@ scripts verify the original byte digests.
 
 | Local path | GitHub repository | Tested commit |
 | --- | --- | --- |
-| `drivers/muyu-touch` | `lyimoexiao/nt36532e_win` | `3bb6021181cec855bc30ac2a4f4ed25a56670d88` |
+| `drivers/muyu-touch` | `lyimoexiao/nt36532e_win` | `a22cebcb8799f8839d85b35059533e05f39da061` |
 | `pe-work/uke-ref` | `MuxYang/uke-woa-repository` | `7051f4a6b0376fd01fc9b2f9d90ec65c7d826060` |
 | `pe-work/uke-latest` | `MuxYang/uke-woa-repository` | `f9953984fd1254c415e3fbd524ccf7cf45a3f283` |
 | `pe-work/uke-efi` | `MuxYang/Mu-Silicium-uke` | `739df8f9674268f9f167a7c53f81a0ddc8aef153` |
@@ -77,7 +77,7 @@ on the default entry in the offline BCD. These settings select the
 The bar clears when the boot manager finishes loading the image. The
 firmware BootMenu and the default Windows loader remain unchanged.
 
-THP16 uses `--vhf` to supply the Microsoft `MsHidKmdf.inf` include
+THP17 uses `--vhf` to supply the Microsoft `MsHidKmdf.inf` include
 and the missing `vhfdevice.NT` service binding in a copy of the PE hive.
 The importer checks the ARM64 26100.1 files and keeps the PE driver
 binaries. Verify both `VHF\HID_DEVICE_SYSTEM_VHF` children in the
@@ -109,24 +109,36 @@ the GPIO fallback and raw 20-row rotation. Leave SE DMA disabled until
 the IOMMU route has been verified. The remaining twelve packages under
 `X:\Drivers` are for manual tests. The GPU kit is separate.
 
-`muyuspi` 1.0.0.12 checks the QUP0 vote register before and after writes.
+`muyuspi` 1.0.0.13 checks the QUP0 vote register before and after writes.
 It preserves wrapper votes while another serial engine is active and
 rechecks deferred votes on later D0 cycles. `muyui2c` and `muyuspb`
 1.0.0.2 query the wrapper through ACPI. These packages and the UART
 drivers must remain readers of shared clock state. The SPI clock update
 assumes a single writer. An additional clock writer would need arbitration.
-The SPI driver checks up to 32 frames before trying ordered reads. Eight
-consecutive valid payloads establish trust in a length and subtype. Two
-consecutive checksum failures revoke trust in that combination. Compare
-`PayloadConfirmed`, `PayloadDrops` and `PayloadFallbacks` in the log.
+The SPI driver checks up to 32 frames before trying ordered reads.
+`TrialGuard=1` uses the payload checksum. Both THP16 boots showed
+`PayloadConfirmed=0` and inconsistent sums on the `0x4BF` format.
+`TrialGuard=2` allows a timing comparison after eight matching type 3
+headers with plausible matrix values. It leaves checksum trust unset.
+Compare `ShapeRejects`, `PayloadDrops`, `ShortMismatch` and `OrderedReject`.
+The comparison requires eight equal-length pairs, at least six wins and
+a median improvement of at least 1% before selecting ordered reads.
 
-`nt36xxx` 22.39.16.0 rotates matrix rows before contact detection,
+`nt36xxx` 22.39.17.0 rotates matrix rows before contact detection,
 reserves contact IDs pending a lift and excludes pen packets from touch.
+After eight valid `0x4BF` type 3 frames the client requests 5136 bytes.
+Including the SPI prefix this reduces each transfer from 5435 to 5138
+bytes. A failed transfer or change of format returns the next poll to
+full length. Check `ShortActive`, `ShortReads`, `ShortFallbacks`,
+`LastShortStatus` and `LastFrameBytes`. A successful active poll taking
+at least 1 ms requests a 100 µs timer delay. Idle and error backoff remain.
 The tracker allows one missing sample at the start of a single-finger
 gesture and uses displacement and timing to handle rapid turns. Weak
 samples cannot create contacts. Check fast reversals across the middle,
-a quick lift followed by a separate tap, and a two-finger drag. GPIO SPI
-timing is unchanged. THP15.1 recorded active intervals around 47 ms.
+a quick lift followed by a separate tap, and a two-finger drag. The
+first-gap radius now reaches 1024 pixels for strong samples without a
+prior velocity estimate. Two taps close together can resemble a swipe.
+Compare `ActiveUs` against the THP16 active interval of 46954 µs.
 
 The monitor shows `Active` and `Max` in milliseconds. `Long` counts
 single-finger matches of at least 800 pixels. `Swap` counts single-finger
@@ -149,7 +161,7 @@ Automatic snapshots are spaced at least 15 seconds apart.
 | `muyu-pe-init check` | Run `observe`, `muyu-sensors all` and `adk` in sequence. Save command exit codes in `muyu-check.log`. Check individual readings even when commands succeed. GPU, UART and I²C remain manual. |
 | `muyu-pe-init observe` | Load the ADSP and PMIC observers. Log passive SSC data, Type-C, BCL, S1B/S2B, buttons and RTC to `muyu-observe.log`. Missing backlight does not invalidate PMIC samples. |
 | `muyu-sensors all` | Probe GPIO 99/100, the Hall sensor and TSENS. Inspect the one-time radio pin snapshot in `muyu-sensors.log`. |
-| `muyu-gpu-test run` | Load the render-only Adreno driver once and check D3D11 hardware readback. Run last. Save `muyu-gpu.log` and any kernel logs. Reboot PE if the screen goes dark. |
+| `muyu-gpu-test run` | Load the render-only Adreno driver once and check D3D11 hardware readback. Run last. Allow up to 90 seconds for display recovery and log writes before rebooting PE. |
 
 The observer reuses a running service when the ACPI instance and service
 name match. If `check` returns `observe=1`, read the summary in `muyu-observe.log`.
@@ -170,13 +182,24 @@ in its local `source` directory. Keep those with the local test build.
 This repository omits the binary kit, UMDs and proprietary firmware.
 On THP15.1 the Adreno 735 completed four D3D11 color readbacks while
 the internal screen went dark. Output enumeration returned `887A0002`
-and the desktop changed from 3200×2136 to 2560×1600. THP16 builds
-`2.18.4.5` with zero display sources and children. Microsoft Basic
-Display retains the panel. The test checks three stable native samples
-before loading, immediately after loading and after hardware readback.
-Exit code 4 indicates a failed native-mode check before loading or after
-rendering. Exit code 5 skips rendering after a failed post-load check.
-Check the panel visually and inspect `muyu-gpu.log` and `muyu-adreno735.log`.
+and the desktop changed from 3200×2136 to 2560×1600. THP16 reported
+Code 43 and lost the primary screen before the D3D11 test.
+THP17 `2.18.4.6` keeps zero display sources and children. It restores
+`FlipOnVSyncMmIo` for WDDM 2.7 capability validation. It has no scanout
+backend. The loader checks the exact unbound GPU instance and the running
+BasicDisplay device in ARM64 WinPE. During `drvload` it temporarily sets
+`Control\GraphicsDrivers\DisableAutoAcpiPostDeivce` to 1 and then restores
+the prior state. This undocumented spelling matches the ACPI selection
+path in ARM64 dxgkrnl 10.0.26100.1. Recheck it before changing PE builds.
+
+Hardware readback requires both devices to start and three stable native
+samples. Loss of the primary screen triggers a recovery attempt limited
+to `ACPI\MYUG0735\0` bound to Adreno735 and `ROOT\BasicDisplay\0000`
+bound to BasicDisplay. The latter can only restart after confirmed GPU
+disablement. Code 5 indicates native mode returned after loss, 6 a PnP
+failure, 7 unconfirmed recovery and 8 an install timeout. Only code 0
+passes. Check physical output as well as `muyu-gpu.log`,
+`muyu-gpu-setupapi.log` and `muyu-adreno735.log` across sessions.
 
 `PCI roots` counts started and present ACPI PCI roots. `MCFGBytes` and
 `IORTBytes` report the table lengths returned by Windows. `WLAN_ID` shows
@@ -184,8 +207,10 @@ the first matching `17CB:1107` device ID without its instance suffix.
 Service flags indicate registry configuration only. Compare EFI `Radio`
 lines with `RadioPinValid` and `BtUartMuxMask` after `muyu-pe-init check`.
 `ACPI\MYUU0010\a` identifies UART10. Its presence alone says nothing
-about Bluetooth HCI. THP16 includes the ARM64 WinPE-RNDIS component for
-USB tethering tests. It lacks WiFiCx, WlanSvc and BTHPORT. See
+about Bluetooth HCI. THP17 records separate ACPI and PCI bus inventories
+in `muyu-inventory.log`. Both THP16 boots lacked a PCI root and WLAN
+endpoint. THP17 includes ARM64 WinPE-RNDIS for USB tethering tests.
+It lacks WiFiCx, NativeWifiP, WlanSvc, qcwlan and BTHPORT. See
 `Resources/Drivers/muyu-radio/PCIE.md` for RC0 requirements.
 
 The I²C diagnostics default to `EnabledBuses=0` and `ArmOnce=0`.
@@ -197,7 +222,7 @@ validation. See the individual directories under `Resources/Drivers`.
 ## Historical troubleshooting
 
 The following notes describe earlier experiments. Old BCD entries,
-QC SPI packages and PECMD test flags are not part of THP16.
+QC SPI packages and PECMD test flags are not part of THP17.
 
 ### Boot driver matching
 

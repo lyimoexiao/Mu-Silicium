@@ -12,6 +12,10 @@ THP16 在 muyu 启用 `PcdMuyuRadioDiagnostics`。仅在 GCD 确认 MMIO 覆盖�
 
 THP16.1 修复了早于 BootMenu 的 `Clock_InitBases failed`。`ClockDxe` 请求 `0x00100000` 起的 2 MiB GCC 窗口。原先单独声明的 `0x00152000` 页将其切开，导致整段 `SetMemorySpaceAttributes` 失败。现在由原厂驱动建立映射，诊断只查询已有描述符。构建前会检查 GCC、PCIe AHB、RSCC 和 AXI 窗口是否被静态描述符切开。
 
+THP16.1 两次启动的 Menu 和 Ready 均未发现 PCI 根桥。GPIO 33 和 35 均为输入低，GPIO 118 为普通输出高，尚未切换为 `pcie0_clk_req_n`。13 项已核对的 GCC 分支投票中仅看到 `gcc_pcie_0_phy_rchng_clk` 置位。分支投票不能证明时钟实际运行。两次启动的 12 次 PE 采样、3 份 PnP 清单均无 `PCI\` 实例。
+
+THP17 记录 `CmdDb`、`Rpmh`、`Npa`、`Icb`、`Hwio`、`Rsc` 协议句柄数。`PCI RC0 GCD` 的位 0 至 7 依次对应 PARF、PHY、DBI/ELBI、iATU、CFG、SM、CRM、RSCC。`MMIO` 和 `UC` 要求完整覆盖，`Owned` 表示某段有所有者，`Unknown` 表示描述符不完整或查询失败。代码只检查现有映射和协议，未申请供电、配置引脚、训练链路或发布根桥。`muyu-inventory.log` 另存 ACPI 和 PCI 总线设备 ID，便于区分根桥缺失、根桥未启动、下游无端点和驱动未绑定。
+
 `Radio Ready GCD` 按页记录三个十六进制掩码。`MMIO` 表示完整覆盖，`UC` 表示满足上述缓存和读权限条件，`Owned` 表示有镜像或设备句柄。低六位依次对应 `0x01D01000` 起的六页 CRM，位 6–9 对应 `0x01D07000` 起的四页 SM。位 10 为 GCC `0x00152000`，位 11 为 GPIO 33 `0x0F121000`。掩码仅描述映射，不能证明供电、访问许可或所有权已转交。
 
 1. 在同一次启动的 `muyu-boot.log` 中比较 `Root`、`Host`、`Enum`、`Io`、`Clock`。它们分别统计 RootBridgeIo、HostBridgeResourceAllocation、PciEnumerationComplete、PciIo 和 Qualcomm Clock 协议句柄。`0` 表示未找到，`-1` 表示查询失败。`Root` 与 `Io` 各记录前四条路径。`UsbHc=Success` 表示同一句柄提供 USB 主控协议，可能来自 xHCI 仿真。仅凭 `Io` 非零无法判断 PCIe 已建链。

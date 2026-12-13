@@ -7,12 +7,13 @@ set "PATH=%BIN%"
 set "KIT=X:\Muyu\Graphics"
 set "CCS=HKLM\SYSTEM\CurrentControlSet"
 reg query "%CCS%\Control\MiniNT" >nul 2>&1 || exit /b 2
-reg query "%CCS%\Enum\ACPI\MYUG0735" >nul 2>&1 || exit /b 2
+reg query "%CCS%\Enum\ACPI\MYUG0735\0" >nul 2>&1 || exit /b 2
+if not exist "%BIN%\pnputil.exe" exit /b 2
 if not exist "%KIT%\Adreno735\Adreno735.inf" exit /b 2
 if not exist "%KIT%\muyu-gpu.exe" exit /b 2
 if /i not "%~1"=="run" (
   echo Run muyu-gpu-test run for a manual Adreno 735 render-only test.
-  echo Microsoft Basic Display should keep the panel. Restart PE if the screen goes dark.
+  echo Test last. Allow up to 90 seconds for recovery if the screen goes dark.
   exit /b 0
 )
 set "DEST=X:"
@@ -29,7 +30,8 @@ for %%F in (%FILES%) do (
     exit /b 2
   )
 )
-echo ===== THP16 Adreno 735 render-only %DATE% %TIME% =====>>"%LOG%"
+set "SESSION=THP17 Adreno 735 render-only %DATE% %TIME%"
+echo ===== %SESSION% =====>>"%LOG%" || exit /b 2
 echo Before driver load>>"%LOG%"
 "%KIT%\muyu-gpu.exe" --panel >>"%LOG%" 2>&1
 if not "!errorlevel!"=="0" (
@@ -38,31 +40,29 @@ if not "!errorlevel!"=="0" (
 )
 for %%F in (%FILES%) do (
   copy /b "%KIT%\Runtime\%%F.dll" "%BIN%\%%F.dll" >>"%LOG%" 2>&1
-  if errorlevel 1 (
+  if not "!errorlevel!"=="0" (
     echo Failed to stage %%F.dll. Restart PE before another GPU test.
     exit /b 3
   )
 )
 echo Testing Adreno 735 render-only. Results will be saved to %LOG%
-echo Starting drvload>>"%LOG%"
-drvload "%KIT%\Adreno735\Adreno735.inf" >>"%LOG%" 2>&1
+"%KIT%\muyu-gpu.exe" --session >>"%LOG%" 2>&1
 set "RESULT=!errorlevel!"
-echo drvload returned !RESULT!>>"%LOG%"
-echo After driver load>>"%LOG%"
-"%KIT%\muyu-gpu.exe" --panel >>"%LOG%" 2>&1
-if not "!errorlevel!"=="0" (
-  echo Basic display check failed after drvload. Skipping D3D11. Restart PE.
-  set "RESULT=5"
+if "!RESULT!"=="0" echo Adreno 735 D3D11 passed. Microsoft Basic Display retained native mode.
+if "!RESULT!"=="5" echo Display lost during the test. Native mode detected again after recovery.
+if "!RESULT!"=="6" echo The graphics devices did not both start. See the PnP status in %LOG%
+if "!RESULT!"=="7" echo Display recovery unconfirmed. Restart PE.
+if "!RESULT!"=="8" echo Driver install timed out. Restart PE.
+for %%F in (adreno735 adreno735_prev adreno735_crash) do if exist "%SystemRoot%\Temp\%%F.log" (
+  >>"%DEST%\muyu-%%F.log" echo ===== %SESSION% =====
+  type "%SystemRoot%\Temp\%%F.log" >>"%DEST%\muyu-%%F.log"
 )
-if "!RESULT!"=="0" (
-  "%KIT%\muyu-gpu.exe" >>"%LOG%" 2>&1
-  set "RESULT=!errorlevel!"
-  if "!RESULT!"=="0" echo Adreno 735 D3D11 passed. Microsoft Basic Display retained native mode.
-  if "!RESULT!"=="4" echo D3D11 passed but native display mode was lost. Restart PE.
+if exist "%SystemRoot%\inf\setupapi.dev.log" (
+  >>"%DEST%\muyu-gpu-setupapi.log" echo ===== %SESSION% =====
+  type "%SystemRoot%\inf\setupapi.dev.log" >>"%DEST%\muyu-gpu-setupapi.log"
 )
 reg query "%CCS%\Services\Adreno735\Parameters" >>"%LOG%" 2>&1
-"%BIN%\muyu-devices.exe" --report >>"%LOG%" 2>&1
-for %%F in (adreno735 adreno735_prev adreno735_crash) do if exist "%SystemRoot%\Temp\%%F.log" copy /y "%SystemRoot%\Temp\%%F.log" "%DEST%\muyu-%%F.log" >nul
+if not "!RESULT!"=="8" "%BIN%\muyu-devices.exe" --report >>"%LOG%" 2>&1
 echo GPU test returned !RESULT! See %LOG%
 echo GPU test returned !RESULT!>>"%LOG%"
 exit /b !RESULT!

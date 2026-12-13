@@ -10,6 +10,8 @@
 typedef HRESULT (WINAPI *CreateFactory)(REFIID, void **);
 
 #ifndef MUYU_HOST_CONTROL
+#include <cfgmgr32.h>
+
 static BOOL check_panel(void)
 {
     DISPLAY_DEVICEW last = {0};
@@ -33,6 +35,7 @@ static BOOL check_panel(void)
             BOOL rotated = mode.dmDisplayOrientation == DMDO_90 || mode.dmDisplayOrientation == DMDO_270;
             BOOL basic = !_wcsicmp(display.DeviceString, L"Microsoft Basic Display Driver") ||
                          !_wcsicmp(display.DeviceString, L"Microsoft Basic Display Adapter") ||
+                         !_wcsicmp(display.DeviceID, L"ROOT\\BasicDisplay") ||
                          !_wcsnicmp(display.DeviceID, L"ROOT\\BasicDisplay\\", 18);
             DWORD dimensions = DM_PELSWIDTH | DM_PELSHEIGHT;
             BOOL native = basic && (mode.dmFields & dimensions) == dimensions && mode.dmDisplayOrientation <= DMDO_270 &&
@@ -60,6 +63,190 @@ static BOOL check_panel(void)
     }
     wprintf(L"Native panel mode on Microsoft Basic Display unconfirmed\n");
     return FALSE;
+}
+
+typedef struct {
+    BOOL valid;
+    ULONG flags;
+    ULONG problem;
+    wchar_t service[64];
+} DeviceState;
+
+static const wchar_t gpu_id[] = L"ACPI\\MYUG0735\\0";
+static const wchar_t panel_id[] = L"ROOT\\BasicDisplay\\0000";
+
+static DeviceState device_state(const wchar_t *id)
+{
+    DeviceState state = {0};
+    DEVINST node;
+    wchar_t instance[MAX_DEVICE_ID_LEN];
+    wcscpy(instance, id);
+    CONFIGRET result = CM_Locate_DevNodeW(&node, instance, CM_LOCATE_DEVNODE_NORMAL);
+    if (result == CR_SUCCESS)
+        result = CM_Get_DevNode_Status(&state.flags, &state.problem, node, 0);
+    if (result == CR_SUCCESS) {
+        ULONG size = sizeof(state.service), type = 0;
+        result = CM_Get_DevNode_Registry_PropertyW(node, CM_DRP_SERVICE, &type, state.service, &size, 0);
+        if (result == CR_NO_SUCH_VALUE) {
+            state.service[0] = 0;
+            state.valid = TRUE;
+        } else {
+            state.valid = result == CR_SUCCESS && type == REG_SZ && size <= sizeof(state.service);
+            state.service[_countof(state.service) - 1] = 0;
+        }
+    }
+    wprintf(L"[%llu ms] %ls valid=%d cr=%lu service=%ls flags=%08lx problem=%lu\n",
+            GetTickCount64(), id, state.valid, result, state.service, state.flags, state.problem);
+    return state;
+}
+
+static BOOL running(DeviceState state, const wchar_t *service)
+{
+    return state.valid && !_wcsicmp(state.service, service) && !state.problem &&
+           (state.flags & (DN_STARTED | DN_HAS_PROBLEM)) == DN_STARTED;
+}
+
+static DWORD run_tool(const wchar_t *path, const wchar_t *args, DWORD timeout, BOOL probe)
+{
+    STARTUPINFOW startup = {0};
+    PROCESS_INFORMATION process = {0};
+    wchar_t command[512];
+    startup.cb = sizeof(startup);
+    swprintf(command, _countof(command), L"\"%ls\" %ls", path, args);
+    wprintf(L"Starting %ls\n", command);
+    fflush(stdout);
+    if (!CreateProcessW(path, command, NULL, NULL, TRUE, 0, NULL, L"X:\\Windows\\System32", &startup, &process)) {
+        wprintf(L"CreateProcess failed %lu\n", GetLastError());
+        return ERROR_PROCESS_ABORTED;
+    }
+    CloseHandle(process.hThread);
+    DWORD code = ERROR_TIMEOUT;
+    if (WaitForSingleObject(process.hProcess, timeout) == WAIT_OBJECT_0) {
+        if (!GetExitCodeProcess(process.hProcess, &code))
+            code = ERROR_PROCESS_ABORTED;
+    } else if (probe) {
+        TerminateProcess(process.hProcess, ERROR_TIMEOUT);
+        WaitForSingleObject(process.hProcess, 2000);
+    }
+    CloseHandle(process.hProcess);
+    wprintf(L"%ls returned %lu\n", path, code);
+    fflush(stdout);
+    return code;
+}
+
+static BOOL recover_panel(void)
+{
+    const wchar_t *pnp = L"X:\\Windows\\System32\\pnputil.exe";
+    DeviceState gpu = device_state(gpu_id);
+    if (!gpu.valid || _wcsicmp(gpu.service, L"Adreno735"))
+        return FALSE;
+    DWORD status = run_tool(pnp, L"/disable-device ACPI\\MYUG0735\\0", 10000, FALSE);
+    if (check_panel())
+        return TRUE;
+    gpu = device_state(gpu_id);
+    DeviceState panel = device_state(panel_id);
+    if (status || !gpu.valid || _wcsicmp(gpu.service, L"Adreno735") ||
+        (gpu.flags & DN_STARTED) || gpu.problem != CM_PROB_DISABLED ||
+        !panel.valid || _wcsicmp(panel.service, L"BasicDisplay") || panel.problem == CM_PROB_DISABLED)
+        return FALSE;
+    run_tool(pnp, L"/restart-device ROOT\\BasicDisplay\\0000", 10000, FALSE);
+    return check_panel();
+}
+
+static DWORD load_render_driver(void)
+{
+    const wchar_t *name = L"DisableAutoAcpiPostDeivce";
+    HKEY graphics;
+    LSTATUS result = RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SYSTEM\\CurrentControlSet\\Control\\GraphicsDrivers",
+                                   0, KEY_QUERY_VALUE | KEY_SET_VALUE, &graphics);
+    if (result) {
+        wprintf(L"GraphicsDrivers unavailable %ld\n", result);
+        return ERROR_ACCESS_DENIED;
+    }
+    DWORD previous = 0, bytes = sizeof(previous), enabled = 1;
+    result = RegGetValueW(graphics, NULL, name, RRF_RT_REG_DWORD, NULL, &previous, &bytes);
+    BOOL missing = result == ERROR_FILE_NOT_FOUND;
+    if ((!missing && (result || bytes != sizeof(previous))) || previous > 1) {
+        wprintf(L"Unexpected %ls state %ld\n", name, result);
+        RegCloseKey(graphics);
+        return ERROR_INVALID_DATA;
+    }
+    wprintf(L"%ls prior=%ls\n", name, missing ? L"absent" : previous ? L"1" : L"0");
+    if (!previous && RegSetValueExW(graphics, name, 0, REG_DWORD, (BYTE *)&enabled, sizeof(enabled))) {
+        wprintf(L"Cannot guard ACPI POST selection\n");
+        RegCloseKey(graphics);
+        return ERROR_ACCESS_DENIED;
+    }
+    DWORD readback = 0, status = ERROR_INVALID_DATA;
+    bytes = sizeof(readback);
+    if (!RegGetValueW(graphics, NULL, name, RRF_RT_REG_DWORD, NULL, &readback, &bytes) &&
+        bytes == sizeof(readback) && readback == enabled) {
+        wprintf(L"ACPI automatic POST selection disabled for driver load\n");
+        status = run_tool(L"X:\\Windows\\System32\\drvload.exe",
+                          L"X:\\Muyu\\Graphics\\Adreno735\\Adreno735.inf", 30000, FALSE);
+    }
+    if (!previous) {
+        result = missing ? RegDeleteValueW(graphics, name) :
+                 RegSetValueExW(graphics, name, 0, REG_DWORD, (BYTE *)&previous, sizeof(previous));
+        wprintf(L"Restore %ls result=%ld\n", name, result);
+        if (result && !status)
+            status = ERROR_WRITE_FAULT;
+    }
+    RegCloseKey(graphics);
+    return status;
+}
+
+static int test_session(void)
+{
+    SYSTEM_INFO system;
+    wchar_t directory[MAX_PATH];
+    HKEY key;
+    GetNativeSystemInfo(&system);
+    UINT length = GetWindowsDirectoryW(directory, _countof(directory));
+    if (system.wProcessorArchitecture != PROCESSOR_ARCHITECTURE_ARM64 || !length || length >= _countof(directory) ||
+        _wcsicmp(directory, L"X:\\Windows") ||
+        RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SYSTEM\\CurrentControlSet\\Control\\MiniNT", 0, KEY_READ, &key))
+        return 2;
+    RegCloseKey(key);
+    DeviceState gpu = device_state(gpu_id);
+    DeviceState panel = device_state(panel_id);
+    device_state(L"ROOT\\BasicRender\\0000");
+    if (!gpu.valid || *gpu.service || (gpu.flags & DN_STARTED) || gpu.problem != CM_PROB_FAILED_INSTALL ||
+        !running(panel, L"BasicDisplay") || !check_panel()) {
+        wprintf(L"Unexpected initial PnP or panel state. Skipping driver load.\n");
+        return 4;
+    }
+    DWORD status = load_render_driver();
+    if (status == ERROR_TIMEOUT) {
+        wprintf(L"Install timeout. No concurrent PnP operations. Restart PE.\n");
+        return 8;
+    }
+    if (status)
+        status = 9;
+    BOOL native = check_panel();
+    gpu = device_state(gpu_id);
+    panel = device_state(panel_id);
+    device_state(L"ROOT\\BasicRender\\0000");
+    if (!status && (!running(gpu, L"Adreno735") || !running(panel, L"BasicDisplay")))
+        status = 6;
+    if (!status && native) {
+        status = run_tool(L"X:\\Muyu\\Graphics\\muyu-gpu.exe", L"", 20000, TRUE);
+        if (status && status != 4)
+            status = 10;
+        native = check_panel();
+        gpu = device_state(gpu_id);
+        panel = device_state(panel_id);
+        if (!status && (!running(gpu, L"Adreno735") || !running(panel, L"BasicDisplay")))
+            status = 6;
+    }
+    if (!native) {
+        wprintf(L"Primary display lost, status=%lu. Attempting recovery.\n", status);
+        fflush(stdout);
+        BOOL restored = recover_panel();
+        wprintf(L"Basic display recovery %ls\n", restored ? L"native mode detected" : L"unconfirmed");
+        return restored ? 5 : 7;
+    }
+    return (int)status;
 }
 #endif
 
@@ -121,6 +308,8 @@ int main(int argc, char **argv)
 #ifndef MUYU_HOST_CONTROL
     if (argc == 2 && !strcmp(argv[1], "--panel"))
         return check_panel() ? 0 : 4;
+    if (argc == 2 && !strcmp(argv[1], "--session"))
+        return test_session();
     if (argc != 1)
         return 2;
 #endif

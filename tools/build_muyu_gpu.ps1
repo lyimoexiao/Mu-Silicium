@@ -16,7 +16,7 @@ $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot\muyu_catalog.ps1"
 $toolchain = Get-MuyuKmdfToolchain -Linker $Linker
 $version = '10.0.26100.0'
-$driverVersion = '2.18.4.5'
+$driverVersion = '2.18.4.6'
 $checkout = '72450021b60d7e5e748636610caaa2d409ac88fc'
 if ((git -C $Reference rev-parse HEAD) -ne $checkout -or
     (git -C $Reference status --porcelain --untracked-files=all)) {
@@ -192,7 +192,15 @@ if (ehSz == 0 || hSz == 0 || ehSz > zapLen || hOff > zapLen || hSz > zapLen - hO
             $text = Set-MuyuRenderDdiBody $text "Tg$name" '    return STATUS_NOT_SUPPORTED;'
         }
         $text = $text -replace '(?m)^ +DispVsyncEnable(?:Source)?\([^\n]+;', '        return STATUS_NOT_SUPPORTED;'
-        $text = $text -replace '(?m)^ +c->(?:SupportSmoothRotation|SupportDirectFlip|SupportMultiPlaneOverlay(?:ImmediateFlip)?|MaxOverlayPlanes|GammaRampCaps\.\w+|FlipCaps\.\w+|MaxQueued(?:MultiPlaneOverlay)?FlipOnVSync|MaxQueuedMultiPlaneOverlayFlipVSync|MemoryManagementCaps\.SectionBackedPrimary) = [^\n]+\n', ''
+        $text = $text -replace '(?m)^ +c->(?:SupportSmoothRotation|SupportDirectFlip|SupportMultiPlaneOverlay(?:ImmediateFlip)?|MaxOverlayPlanes|GammaRampCaps\.\w+|FlipCaps\.(?:FlipImmediateMmIo|FlipIndependent)|MaxQueued(?:MultiPlaneOverlay)?FlipOnVSync|MaxQueuedMultiPlaneOverlayFlipVSync|MemoryManagementCaps\.SectionBackedPrimary) = [^\n]+\n', ''
+        $flipCap = 'c->FlipCaps.FlipOnVSyncMmIo = 1;'
+        if ([regex]::Matches($text, 'c->FlipCaps\b').Count -ne 1 -or !$text.Contains($flipCap)) {
+            throw 'WDDM 2.7 render initialization requires only the FlipOnVSyncMmIo bit on muyu'
+        }
+        $text = $text.Replace($flipCap, @'
+c->FlipCaps.FlipOnVSyncMmIo = 1;
+        LogPrint("QueryAdapterInfo render-only WDDM=0x%x FlipCaps=0x%x\n", c->WDDMVersion, c->FlipCaps.Value);
+'@)
         $text = $text.Replace('c->MiscCaps.IndependentVidPnVSyncControl = 1u;', 'c->MiscCaps.IndependentVidPnVSyncControl = 0u;')
         $text = $text.Replace('d[0].Flags.DirectFlip = TRUE;', 'd[0].Flags.DirectFlip = FALSE;')
         if ($text -match 'Disp(Start|Stop|VblankIsr|VsyncEnable|QueryInterface|SetPowerState|GetPostInfo|System|Commit)|SupportDirectFlip = TRUE|Flags\.DirectFlip = TRUE|SupportMultiPlaneOverlay = TRUE' -or
@@ -458,7 +466,7 @@ Get-FileHash "$output\Adreno735.sys"
 
 if ($Zig) {
     $probe = "$PSScriptRoot\..\Resources\Drivers\muyu-gpu\check.c"
-    & $Zig cc -target aarch64-windows-gnu -O2 -s -Wall -Werror $probe -luser32 -o "$output\muyu-gpu.exe"
+    & $Zig cc -target aarch64-windows-gnu -O2 -s -Wall -Werror $probe -luser32 -lcfgmgr32 -ladvapi32 -o "$output\muyu-gpu.exe"
     if ($LASTEXITCODE) { throw 'GPU diagnostic build failed' }
     & $Zig cc -target x86_64-windows-gnu -O2 -s -Wall -Werror -DMUYU_HOST_CONTROL $probe -luser32 -o "$output\control.exe"
     if ($LASTEXITCODE) { throw 'GPU software control build failed' }

@@ -59,6 +59,8 @@ static DeviceGroup groups[] = {
     {L"AmpID",  L"ACPI\\MYUM0001\\", NULL},
     {L"ADSP",   L"ACPI\\MYUA0001\\", NULL},
     {L"GPU",    L"ACPI\\MYUG0735\\", NULL},
+    {L"Basic",  L"ROOT\\BasicDisplay\\", NULL},
+    {L"Render", L"ROOT\\BasicRender\\", NULL},
     {L"WLAN",   wlan_prefix,         NULL},
     {L"BTH",    L"BTH\\",            NULL},
     {L"RTL8153", L"USB\\VID_0BDA&PID_8153\\", NULL},
@@ -68,7 +70,7 @@ static DeviceGroup groups[] = {
 
 enum { device_columns = 4, device_rows = (_countof(groups) + device_columns - 1) / device_columns };
 
-static wchar_t report[8192];
+static wchar_t report[12288];
 static wchar_t diagnostics[256];
 static wchar_t ports[40];
 static HFONT font;
@@ -581,7 +583,7 @@ static void collect_diagnostics(void)
     BOOL test = GetFileAttributesW(L"X:\\Windows\\System32\\muyu-touch-test") != INVALID_FILE_ATTRIBUTES;
     if (fifo_test()) {
         swprintf(diagnostics, _countof(diagnostics),
-            L"THP16 %ls Touch=%ls %lu Active=%lums Max=%lums Gap=%lu Swap=%lu Forced=%lu Bad=%lu HIDerr=%lu Ports=%ls DPI=%u FAT32=%ls",
+            L"THP17 %ls Touch=%ls %lu Active=%lums Max=%lums Gap=%lu Swap=%lu Forced=%lu Bad=%lu HIDerr=%lu Ports=%ls DPI=%u FAT32=%ls",
             spi_value(L"GpioSpi") ? L"GPIO SPI" : spi_value(L"DmaBlocked") ? L"DMA off" :
                 (spi_value(L"Mode") & 1) ? L"DMA" : spi,
             touch, touch_value(L"Stage"), (touch_value(L"ActiveUs") + 500) / 1000,
@@ -650,11 +652,14 @@ static void append_radio_info(unsigned roots, unsigned started, const wchar_t *w
     size_t used = wcslen(report);
     swprintf(report + used, _countof(report) - used,
         L"PCI roots=%u/%u MCFGBytes=%u MCFGError=%lu IORTBytes=%u IORTError=%lu WLAN_ID=%ls\r\n"
+        L"WLAN enumeration=%ls\r\n"
         L"Configured services pci=%d NetAdapterCx=%d WiFiCx=%d NativeWifiP=%d WlanSvc=%d qcwlan=%d\r\n"
         L"Configured services SerCx2=%d muyuuart10=%d BTHPORT=%d BTHUSB=%d bthserv=%d\r\n"
         L"RadioPinValid=%03lX BtUartMuxMask=%lX WlanEnCtl=%08lX WlanEnIo=%08lX "
         L"BtEnCtl=%08lX BtEnIo=%08lX PerstCtl=%08lX PerstIo=%08lX\r\n",
         started, roots, mcfg, mcfg_error, iort, iort_error, *wlan ? wlan : L"-",
+        *wlan ? L"WCN7850 present" : !roots ? L"No ACPI PCI root found" :
+            !started ? L"PCI root not started" : L"No 17CB:1107 endpoint found",
         service_configured(L"pci"), service_configured(L"NetAdapterCx"), service_configured(L"WiFiCx"),
         service_configured(L"NativeWifiP"), service_configured(L"WlanSvc"), service_configured(L"qcwlan"),
         service_configured(L"SerCx2"), service_configured(L"muyuuart10"), service_configured(L"BTHPORT"),
@@ -669,6 +674,8 @@ static void append_spi_info(void)
 {
     static const wchar_t *const fields[] = {
         L"ProbeFrames", L"PayloadConfirmed", L"PayloadDrops", L"PayloadFallbacks", L"RejectMode", L"RejectTrial",
+        L"ShortFrames", L"ShortMismatch", L"TrialGuard", L"TrialBytes", L"OrderedWins",
+        L"ShapeProbes", L"ShapeRejects", L"ShapeFields",
         L"BarrierFrames", L"BarrierHeaders", L"BarrierLengths", L"BarrierBad",
         L"OrderedFrames", L"OrderedHeaders", L"OrderedLengths", L"OrderedBad",
         L"SlowFrames", L"SlowHeaders", L"SlowLengths", L"SlowBad",
@@ -824,6 +831,7 @@ static BOOL collect(BOOL include_details)
                 L"DmaBlocked=%lu InitialMode=%08lX GsiEvents=%08lX\r\n"
                 L"GpioSpi=%lu GpioBefore=%08lX GpioIdle=%04lX ProbeBytes=%08lX FrameUs=%lu\r\n"
                 L"FastFrameUs=%lu Polls=%lu ActiveUs=%lu BadFrames=%lu WeakFrames=%lu Bridged=%lu ReportErrors=%lu\r\n"
+                L"ShortActive=%lu ShortReads=%lu ShortFallbacks=%lu LastShortStatus=%08lX LastFrameBytes=%lu\r\n"
                 L"MaxActiveUs=%lu FastMatches=%lu IdChanges=%lu LastChangeUs=%lu LastChangeDistance2=%lu "
                 L"EmptyLifts=%lu ForcedLifts=%lu PenFrames=%lu\r\n"
                 L"GapMatches=%lu OnsetRecoveries=%lu LastChangeFlags=0x%lX LastChangeStep2=%lu\r\n"
@@ -840,6 +848,8 @@ static BOOL collect(BOOL include_details)
                 spi_value(L"FastFrameUs"), touch_value(L"Polls"), touch_value(L"ActiveUs"),
                 touch_value(L"BadFrames"), touch_value(L"WeakFrames"), touch_value(L"Bridged"),
                 touch_value(L"ReportErrors"),
+                touch_value(L"ShortActive"), touch_value(L"ShortReads"), touch_value(L"ShortFallbacks"),
+                touch_value(L"LastShortStatus"), touch_value(L"LastFrameBytes"),
                 touch_value(L"MaxActiveUs"), touch_value(L"FastMatches"), touch_value(L"IdChanges"),
                 touch_value(L"LastChangeUs"), touch_value(L"LastChangeDistance2"),
                 touch_value(L"EmptyLifts"), touch_value(L"ForcedLifts"), touch_value(L"PenFrames"),
@@ -893,7 +903,7 @@ static void finish_calibration(HWND window)
         used += length;
     }
     swprintf(report + used, _countof(report) - used,
-        L"THP16 CalCount=%lu Fit=%d Saved=%d Version=%d Q16=%d,%d,%d,%d,%d,%d\r\n",
+        L"THP17 CalCount=%lu Fit=%d Saved=%d Version=%d Q16=%d,%d,%d,%d,%d,%d\r\n",
         sample_count, valid, saved, mapping.version, mapping.horizontal[0], mapping.horizontal[1],
         mapping.horizontal[2], mapping.vertical[0], mapping.vertical[1], mapping.vertical[2]);
     save_snapshot();
@@ -994,7 +1004,7 @@ static void start_calibration(HWND owner)
     type.lpszClassName = L"MuyuCalibration";
     if (!RegisterClassW(&type))
         return;
-    HWND window = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, type.lpszClassName, L"muyu THP16",
+    HWND window = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, type.lpszClassName, L"muyu THP17",
         WS_POPUP | WS_VISIBLE, 0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN),
         owner, NULL, type.hInstance, NULL);
     if (window)

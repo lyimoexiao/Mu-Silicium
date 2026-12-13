@@ -91,8 +91,59 @@ static void check_weak_gap(unsigned invalid)
     assert(matrix.slots[0].missed && matrix.continued == 1);
 }
 
+static void check_first_gap(int deltaX, int deltaY, unsigned elapsed, int keep)
+{
+    MUYU_POINT point = {.horizontal = 1500, .vertical = 1068, .active = 1};
+    memset(&matrix, 0, sizeof(matrix));
+    MuyuTrack(&matrix, &point, 1, 0);
+    matrix.elapsedUs = 46161;
+    MuyuTrack(&matrix, &point, 0, 0);
+    assert(matrix.slots[0].active && matrix.slots[0].missed && !matrix.slots[0].stable);
+    point = (MUYU_POINT){.horizontal = 1500 + deltaX, .vertical = 1068 + deltaY, .active = 1};
+    matrix.elapsedUs = elapsed;
+    MuyuTrack(&matrix, &point, 1, 0);
+    const MUYU_POINT *current = &matrix.slots[keep ? 0 : 1];
+    assert(current->active && !current->missed && !matrix.slots[keep ? 1 : 0].active);
+    assert(current->horizontal == 1500 + deltaX && current->vertical == 1068 + deltaY);
+    assert(matrix.gapMatches == (unsigned)keep && matrix.onsetRecoveries == (unsigned)keep);
+    assert(matrix.replacements == (unsigned)!keep);
+    if (!keep) {
+        assert(matrix.lastChangeUs == elapsed && matrix.lastChangeFlags == 4 && !matrix.lastChangeStep2);
+        assert(matrix.lastChangeDistance2 == (unsigned)MuyuDistanceSquared(deltaX, deltaY));
+    }
+}
+
+static void check_isolation(void)
+{
+    MUYU_POINT previous = {.horizontal = 1500, .vertical = 1068, .active = 1, .missed = 1};
+    MUYU_POINT next = {.horizontal = 2406, .vertical = 1496, .active = 1};
+    assert(MuyuDistanceSquared(906, 428) == 1004020);
+    assert(MuyuSingleMatch(&previous, &next, 0, 92323) != MuyuNoMatch);
+    assert(MuyuSingleMatch(&previous, &next, 1, 92323) == MuyuNoMatch);
+    previous.stable = 1;
+    assert(MuyuSingleMatch(&previous, &next, 0, 92323) == MuyuNoMatch);
+    previous.stable = 0;
+    next.weak = 1;
+    assert(MuyuSingleMatch(&previous, &next, 0, 92323) == MuyuNoMatch);
+    memset(&matrix, 0, sizeof(matrix));
+    matrix.slots[0] = previous;
+    matrix.elapsedUs = 92323;
+    MuyuTrack(&matrix, &next, 0, 0);
+    assert(!matrix.slots[0].active && matrix.emptyLifts == 1);
+}
+
 int main(void)
 {
+    check_isolation();
+    check_first_gap(906, 428, 92323, 1);
+    check_first_gap(-4, -1002, 92323, 1);
+    check_first_gap(1024, 0, 92323, 1);
+    check_first_gap(1025, 0, 92323, 0);
+    check_first_gap(906, 428, 83583, 0);
+    check_first_gap(906, 428, 83584, 1);
+    check_first_gap(906, 428, 120000, 1);
+    check_first_gap(906, 428, 120001, 0);
+    puts("PASS THP17 first-gap timing, distance and retap isolation");
     for (int row = 0; row < MUYU_ROWS; ++row)
         for (int column = 0; column < MUYU_COLUMNS; ++column)
             sample(column, row, 10000);

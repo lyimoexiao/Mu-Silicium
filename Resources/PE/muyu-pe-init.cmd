@@ -79,7 +79,7 @@ reg query "HKLM\SYSTEM\CurrentControlSet\Enum\ACPI\MYUP0001" >nul 2>&1 || exit /
 call :destination
 set "LOG=%DEST%\muyu-shutdown.log"
 if /i "%DEST%"=="X:" echo USB log unavailable. Take a photo if shutdown fails.
->>"%LOG%" echo [%DATE% %TIME%] THP16 before shutdown
+>>"%LOG%" echo [%DATE% %TIME%] THP17 before shutdown
 "%SystemRoot%\System32\muyu-devices.exe" --report >>"%LOG%" 2>&1
 >>"%LOG%" echo [%DATE% %TIME%] Calling wpeutil shutdown
 echo Requesting shutdown. Keep the USB drive connected until power off.
@@ -123,7 +123,7 @@ set "ADSP_QUERY=skipped"
 set "SSC_QUERY=skipped"
 set "POWER=skipped"
 echo Logging to %LOG%
-echo ===== muyu THP16 %DATE% %TIME% =====>>"%LOG%"
+echo ===== muyu THP17 %DATE% %TIME% =====>>"%LOG%"
 call :observer MYUA0001 muyuadsp
 set "ADSP_LOAD=!errorlevel!"
 if "%ADSP_LOAD%"=="0" (
@@ -176,7 +176,6 @@ for %%S in (muyuspi muyupower muyulight muyuadsp muyuspb muyui2c muyukbd muyuuar
   reg query "HKLM\SYSTEM\CurrentControlSet\Services\%%S\Parameters" /s >>"%LOG%" 2>nul
 )
 "%SystemRoot%\System32\muyu-devices.exe" --report >>"%LOG%" 2>&1
-if /i not "%DEST%"=="X:" for %%L in (adreno735 adreno735_prev adreno735_crash) do if exist "%SystemRoot%\Temp\%%L.log" copy /y "%SystemRoot%\Temp\%%L.log" "%DEST%\muyu-%%L.log" >nul
 exit /b 0
 
 :inventory_adk
@@ -194,6 +193,13 @@ call :snapshot
 pnputil /enum-devices /connected /services >>"%LOG%" 2>&1
 if errorlevel 1 set "INVENTORY=1"
 pnputil /enum-devices /problem /deviceids >>"%LOG%" 2>&1
+if errorlevel 1 set "INVENTORY=1"
+>>"%LOG%" echo [WLAN ACPI begin]
+"%SystemRoot%\System32\pnputil.exe" /enum-devices /connected /bus ACPI /deviceids /services >>"%LOG%" 2>&1
+>>"%LOG%" echo [WLAN ACPI end rc=!errorlevel!]
+>>"%LOG%" echo [WLAN PCI begin]
+"%SystemRoot%\System32\pnputil.exe" /enum-devices /connected /bus PCI /deviceids /relations /services /stack /drivers /resources >>"%LOG%" 2>&1
+>>"%LOG%" echo [WLAN PCI end rc=!errorlevel!]
 (echo list disk& echo list volume& echo exit) | diskpart >>"%LOG%" 2>&1
 if exist "%SystemRoot%\System32\wpeinit.log" copy /y "%SystemRoot%\System32\wpeinit.log" "%DEST%\muyu-wpeinit.log" >nul
 if exist "%SystemRoot%\inf\setupapi.dev.log" copy /y "%SystemRoot%\inf\setupapi.dev.log" "%DEST%\muyu-setupapi.log" >nul

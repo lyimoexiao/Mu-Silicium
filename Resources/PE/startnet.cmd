@@ -1,6 +1,6 @@
 @echo off
 setlocal EnableExtensions
-title muyu ARM64 diagnostics
+title muyu THP17 ARM64 diagnostics
 start "" /b net.exe start vds >X:\muyu-vds.log 2>&1
 start "" "%SystemRoot%\System32\muyu-devices.exe" --launch
 wpeinit
