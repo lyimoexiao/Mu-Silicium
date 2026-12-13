@@ -191,6 +191,7 @@ void a740_dpu9_dp_disable(const A740_DP_HW_IO *io) {}
 '@ + "`n" + $hostCode + "`n#endif`n"
     }
     if ($unit.Name -eq 'disp.c') {
+        $text = $text.Replace("`r`n","`n")
         $begin = $text.IndexOf('static uint32_t DispMdpIoRd32(')
         $end = $text.IndexOf('static VOID DispDpResetCloneSwapState(VOID)', $begin)
         if ($begin -lt 0 -or $end -le $begin -or !$text.Substring($begin,$end-$begin).Contains('DispDpMakeMdpIo(')) {
@@ -266,6 +267,69 @@ static BOOLEAN DispSetupMdssSmmuBypass(VOID)
             $text.Contains('DpInitAndProbe();') -or !$text.Contains('invalid firmware framebuffer handoff')) {
             throw 'Unexpected display handoff code'
         }
+        $begin = $text.IndexOf('    static const struct { UINT w; UINT h; } kScaledInternal[] = {')
+        $end = $text.IndexOf('    UINT modeW[32], modeH[32], modeStride[32];')
+        if ($begin -lt 0 -or $end -le $begin -or !$text.Substring($begin,$end-$begin).Contains('{ 2560u, 1600u }')) {
+            throw 'Unexpected internal source modes'
+        }
+        $text = $text.Remove($begin, $end - $begin)
+        $begin = $text.IndexOf('    if (TargetMask == (1u << 1) && FilterW > 0u && FilterH > 0u) {')
+        $end = $text.IndexOf('        if ((TargetMask & 2u) != 0u) {')
+        if ($begin -lt 0 -or $end -le $begin -or !$text.Substring($begin,$end-$begin).Contains('kScaledInternal[si]')) {
+            throw 'Unexpected source mode selection'
+        }
+        $text = $text.Substring(0,$begin) + @'
+    _Static_assert(SHENG_FB_WIDTH == 3200u && SHENG_FB_HEIGHT == 2136u, "Unexpected muyu panel");
+    if ((TargetMask & 1u) != 0u) {
+        static volatile LONG loggedNative;
+        APPEND_SRC_MODE(panelW, panelH, panelStride);
+        if (InterlockedCompareExchange(&loggedNative, 1, 0) == 0) {
+            LogPrint("disp: muyu native-only src=%u mask=%u rot=%u %ux%u stride=%u\n",
+                     SrcId, TargetMask, (UINT)PathRot, panelW, panelH, panelStride);
+        }
+    } else if (TargetMask == (1u << 1) && FilterW > 0u && FilterH > 0u) {
+        APPEND_SRC_MODE(FilterW, FilterH, FilterW * 4u);
+    } else {
+'@ + "`n" + $text.Substring($end)
+        $anchor = '    for (UINT srcId = 0u; srcId < 2u; srcId++) {'
+        $text = $text.Replace($anchor, $anchor + @'
+
+        if ((srcTgtMask[srcId] & 1u) && hasPinnedSrc[srcId] &&
+            (pinnedSrcW[srcId] != SHENG_FB_WIDTH || pinnedSrcH[srcId] != SHENG_FB_HEIGHT)) {
+            static volatile LONG loggedMismatch;
+            if (InterlockedCompareExchange(&loggedMismatch, 1, 0) == 0) {
+                LogPrint("disp: muyu reject pinned src=%u %ux%u rot=%u pivot=%u\n",
+                         srcId, pinnedSrcW[srcId], pinnedSrcH[srcId], (UINT)srcRot[srcId], (UINT)A->EnumPivotType);
+            }
+            return STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED;
+        }
+'@)
+        $begin = $text.IndexOf('                if (!isDedicatedDp) {')
+        $end = $text.IndexOf('                    p.ContentTransformation.ScalingSupport.Centered = 1;')
+        if ($begin -lt 0 -or $end -le $begin) { throw 'Unexpected VidPN scaling support' }
+        $text = $text.Substring(0,$begin) + "                if (path->VidPnTargetId == 1u && !isDedicatedDp) {`n" + $text.Substring($end)
+        $begin = $text.IndexOf('    path->ContentTransformation.ScalingSupport.Identity = 1u;')
+        $end = $text.IndexOf('    path->ContentTransformation.Rotation = PinIdentity ?')
+        if ($begin -lt 0 -or $end -le $begin -or !$text.Substring($begin,$end-$begin).Contains('if (TgtId == 0u)')) {
+            throw 'Unexpected topology scaling support'
+        }
+        $text = $text.Substring(0,$begin) + "    path->ContentTransformation.ScalingSupport.Identity = 1u;`n" + $text.Substring($end)
+        $anchor = '    if (hasTgt0 && a740_rot_is_pinned(tgt0Rot)) {'
+        $text = $text.Replace($anchor, @'
+    if (hasTgt0 && (UINT)tgt0Src < 2u && !A->Flags.PathPowerTransition && !A->Flags.PathPoweredOff &&
+        srcW[tgt0Src] && srcH[tgt0Src] &&
+        (srcW[tgt0Src] != SHENG_FB_WIDTH || srcH[tgt0Src] != SHENG_FB_HEIGHT)) {
+        LogPrint("disp: muyu non-native commit src=%ld %ux%u hz=%u rot=%u\n",
+                 tgt0Src, srcW[tgt0Src], srcH[tgt0Src], hz, tgt0Rot);
+    }
+'@ + "`n" + $anchor)
+        if ($text.Contains('kScaledInternal') -or !$text.Contains('muyu reject pinned') -or
+            !$text.Contains('muyu non-native commit') -or $text.Contains('path->ContentTransformation.ScalingSupport.Centered')) {
+            throw 'Unexpected muyu native mode policy'
+        }
+        $anchor = '        edid[54] = 0xE0; edid[55] = 0xAA;'
+        if (!$text.Contains($anchor)) { throw 'Missing native 60 Hz EDID timing' }
+        $text = $text.Replace($anchor, "        RtlFillMemory(&edid[38], 16u, 0x01);`n" + $anchor)
         $text = $text.Replace('edid[8]  = 0x61; edid[9]  = 0xA9;', 'edid[8]  = 0x36; edid[9]  = 0xB9;')
         $text = $text.Replace('edid[10] = 0x00; edid[11] = 0x67;', 'edid[10] = 0x81; edid[11] = 0x00;')
         $text = $text.Replace('edid[66] = 0xED; edid[67] = 0x9E;', 'edid[66] = 0xEF; edid[67] = 0xA3;')
@@ -303,9 +367,9 @@ Get-FileHash "$output\Adreno735.sys"
 
 if ($Zig) {
     $probe = "$PSScriptRoot\..\Resources\Drivers\muyu-gpu\check.c"
-    & $Zig cc -target aarch64-windows-gnu -O2 -s -Wall -Werror $probe -o "$output\muyu-gpu.exe"
+    & $Zig cc -target aarch64-windows-gnu -O2 -s -Wall -Werror $probe -luser32 -o "$output\muyu-gpu.exe"
     if ($LASTEXITCODE) { throw 'GPU diagnostic build failed' }
-    & $Zig cc -target x86_64-windows-gnu -O2 -s -Wall -Werror -DMUYU_HOST_CONTROL $probe -o "$output\control.exe"
+    & $Zig cc -target x86_64-windows-gnu -O2 -s -Wall -Werror -DMUYU_HOST_CONTROL $probe -luser32 -o "$output\control.exe"
     if ($LASTEXITCODE) { throw 'GPU software control build failed' }
     & "$output\control.exe"
     if ($LASTEXITCODE) { throw 'GPU software control failed' }
@@ -376,6 +440,11 @@ if ($UserDrivers) {
         }
     }
     $inf = [IO.File]::ReadAllText("$Reference\Adreno732.inf").Replace("`r`n","`n")
+    $driverVer = [regex]::Matches($inf, '(?im)^[ \t]*DriverVer[ \t]*=[^\n]*$')
+    if ($driverVer.Count -ne 1 -or $driverVer[0].Value -cne 'DriverVer   = 12/12/2026,2.18.4.3') {
+        throw 'Unexpected upstream GPU INF DriverVer'
+    }
+    $inf = $inf.Replace($driverVer[0].Value, 'DriverVer   = 12/13/2026,2.18.4.4')
     $inf = $inf.Replace("`n%Desc%=Adreno732_Inst,ACPI\UKE0732", '').Replace('QCOM0732','MYUG0735')
     $inf = $inf.Replace('Adreno732','Adreno735').Replace('Adreno 732','Adreno 735').Replace('A732.','A735.')
     $inf = $inf.Replace('Provider="Uke"', 'Provider="muyu development"')

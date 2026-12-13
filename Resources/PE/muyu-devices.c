@@ -29,6 +29,8 @@ typedef struct {
     ULONG status;
 } DeviceGroup;
 
+static const wchar_t wlan_prefix[] = L"PCI\\VEN_17CB&DEV_1107&";
+
 static DeviceGroup groups[] = {
     {L"UFS",    L"ACPI\\QCOM24A5\\", NULL},
     {L"Disk",   L"SCSI\\DISK",       L"disk"},
@@ -57,7 +59,7 @@ static DeviceGroup groups[] = {
     {L"AmpID",  L"ACPI\\MYUM0001\\", NULL},
     {L"ADSP",   L"ACPI\\MYUA0001\\", NULL},
     {L"GPU",    L"ACPI\\MYUG0735\\", NULL},
-    {L"WLAN",   L"PCI\\VEN_17CB&DEV_1107", NULL},
+    {L"WLAN",   wlan_prefix,            NULL},
     {L"PCI",    L"PCI\\",            NULL},
     {L"VHF",    L"VHF\\HID_DEVICE_SYSTEM_VHF\\", NULL}
 };
@@ -577,13 +579,13 @@ static void collect_diagnostics(void)
     BOOL test = GetFileAttributesW(L"X:\\Windows\\System32\\muyu-touch-test") != INVALID_FILE_ATTRIBUTES;
     if (fifo_test()) {
         swprintf(diagnostics, _countof(diagnostics),
-            L"THP14 %ls Step=%lu SPI=%08lX Touch=%ls %lu/%lu Err=%08lX Ports=%ls Rows=+%lu Cal=%lu Fast=%lu Active=%lums Bad=%lu DPI=%u FAT32=%ls",
+            L"THP15.1 %ls Touch=%ls %lu Active=%lums Max=%lums Long=%lu Swap=%lu Forced=%lu Bad=%lu HIDerr=%lu Ports=%ls DPI=%u FAT32=%ls",
             spi_value(L"GpioSpi") ? L"GPIO SPI" : spi_value(L"DmaBlocked") ? L"DMA off" :
                 (spi_value(L"Mode") & 1) ? L"DMA" : spi,
-            spi_value(L"Stage"), spi_value(L"Error"),
-            touch, touch_value(L"Load"), touch_value(L"Stage"), touch_value(L"Error"),
-            ports, touch_value(L"RawRowOffset"), touch_value(L"CalApplied"), spi_value(L"FastRead"),
-            (touch_value(L"ActiveUs") + 500) / 1000, touch_value(L"BadFrames"), GetDpiForSystem(), log);
+            touch, touch_value(L"Stage"), (touch_value(L"ActiveUs") + 500) / 1000,
+            (touch_value(L"MaxActiveUs") + 500) / 1000, touch_value(L"FastMatches"),
+            touch_value(L"IdChanges"), touch_value(L"ForcedLifts"), touch_value(L"BadFrames"),
+            touch_value(L"ReportErrors"), ports, GetDpiForSystem(), log);
         return;
     }
     swprintf(diagnostics, _countof(diagnostics), L"%ls   SPI=%ls   Touch=%ls   Ports=%ls   FAT32=%ls",
@@ -607,6 +609,48 @@ static void read_panel(DEVINST node)
     swprintf(edid_info, _countof(edid_info), L"EDID=%02X%02X-%02X%02X Checksum=%u Size=%ux%ucm DTD=%ux%umm",
         bytes[8], bytes[9], bytes[11], bytes[10], sum, bytes[21], bytes[22],
         bytes[66] | ((bytes[68] & 0xf0) << 4), bytes[67] | ((bytes[68] & 15) << 8));
+}
+
+static BOOL is_pci_root(DEVINST node)
+{
+    const ULONG properties[] = {CM_DRP_HARDWAREID, CM_DRP_COMPATIBLEIDS};
+    for (unsigned index = 0; index < _countof(properties); ++index) {
+        wchar_t ids[512] = {0};
+        ULONG size = sizeof(ids) - 2 * sizeof(wchar_t), type;
+        if (CM_Get_DevNode_Registry_PropertyW(node, properties[index], &type, ids, &size, 0) != CR_SUCCESS ||
+            type != REG_MULTI_SZ)
+            continue;
+        for (const wchar_t *id = ids; *id; id += wcslen(id) + 1) {
+            if (!_wcsicmp(id, L"ACPI\\PNP0A08") || !_wcsicmp(id, L"ACPI\\PNP0A03") ||
+                !_wcsicmp(id, L"*PNP0A08") || !_wcsicmp(id, L"*PNP0A03"))
+                return TRUE;
+        }
+    }
+    return FALSE;
+}
+
+static BOOL service_configured(const wchar_t *name)
+{
+    wchar_t path[128];
+    DWORD value, bytes = sizeof(value);
+    swprintf(path, _countof(path), L"SYSTEM\\CurrentControlSet\\Services\\%ls", name);
+    return RegGetValueW(HKEY_LOCAL_MACHINE, path, L"Start", RRF_RT_REG_DWORD, NULL, &value, &bytes) == ERROR_SUCCESS &&
+           value != SERVICE_DISABLED;
+}
+
+static void append_radio_info(unsigned roots, unsigned started, const wchar_t *wlan)
+{
+    UINT mcfg = GetSystemFirmwareTable(0x41435049, 0x4746434d, NULL, 0);
+    DWORD mcfg_error = mcfg ? 0 : GetLastError();
+    UINT iort = GetSystemFirmwareTable(0x41435049, 0x54524f49, NULL, 0);
+    DWORD iort_error = iort ? 0 : GetLastError();
+    size_t used = wcslen(report);
+    swprintf(report + used, _countof(report) - used,
+        L"PCI roots=%u/%u MCFGBytes=%u MCFGError=%lu IORTBytes=%u IORTError=%lu WLAN_ID=%ls\r\n"
+        L"Configured services pci=%d NetAdapterCx=%d WiFiCx=%d NativeWifiP=%d WlanSvc=%d qcwlan=%d\r\n",
+        started, roots, mcfg, mcfg_error, iort, iort_error, *wlan ? wlan : L"-",
+        service_configured(L"pci"), service_configured(L"NetAdapterCx"), service_configured(L"WiFiCx"),
+        service_configured(L"NativeWifiP"), service_configured(L"WlanSvc"), service_configured(L"qcwlan"));
 }
 
 static void append_hardware_info(void)
@@ -657,6 +701,8 @@ static void append_hardware_info(void)
 
 static BOOL collect(BOOL include_details)
 {
+    unsigned roots = 0, started_roots = 0;
+    wchar_t wlan[96] = {0};
     lstrcpyW(ports, L"-");
     lstrcpyW(edid_info, L"EDID unavailable");
     ULONG length;
@@ -691,6 +737,16 @@ static BOOL collect(BOOL include_details)
             query_ports(id);
         if (include_details && !_wcsnicmp(id, L"DISPLAY\\", 8))
             read_panel(node);
+        if (include_details && !_wcsnicmp(id, L"ACPI\\", 5) && is_pci_root(node)) {
+            ++roots;
+            started_roots += !!(flags & DN_STARTED);
+        }
+        if (include_details && !_wcsnicmp(id, wlan_prefix, _countof(wlan_prefix) - 1)) {
+            lstrcpynW(wlan, id, _countof(wlan));
+            wchar_t *instance = wcschr(wlan + 4, L'\\');
+            if (instance)
+                *instance = 0;
+        }
         for (size_t index = 0; index < _countof(groups); ++index) {
             DeviceGroup *group = &groups[index];
             if ((!group->prefix || _wcsnicmp(id, group->prefix, wcslen(group->prefix))) &&
@@ -729,13 +785,18 @@ static BOOL collect(BOOL include_details)
         if (fifo_test())
             swprintf(report + used, _countof(report) - used,
                 L"%ls\r\nChip=%08lX Header=%08lX PollStatus=%08lX\r\n"
+                L"Step=%lu SPI=%08lX TouchLoad=%lu Err=%08lX Rows=+%lu Cal=%lu Fast=%lu\r\n"
                 L"SpiLoad=%lu Rev=%04lX SpiErr=%08lX CoreHz=%lu Depth=%08lX Interface=%08lX Irq=%08lX\r\n"
                 L"DmaBlocked=%lu InitialMode=%08lX GsiEvents=%08lX\r\n"
                 L"GpioSpi=%lu GpioBefore=%08lX GpioIdle=%04lX ProbeBytes=%08lX FrameUs=%lu\r\n"
                 L"FastFrameUs=%lu Polls=%lu ActiveUs=%lu BadFrames=%lu WeakFrames=%lu Bridged=%lu ReportErrors=%lu\r\n"
+                L"MaxActiveUs=%lu FastMatches=%lu IdChanges=%lu LastChangeUs=%lu LastChangeDistance2=%lu "
+                L"EmptyLifts=%lu ForcedLifts=%lu PenFrames=%lu\r\n"
                 L"DmaIf=%08lX Mode=%08lX Loop=%08lX GeniStatus=%08lX DmaDebug=%08lX AfterReset=%08lX\r\n"
                 L"TxStatus=%08lX RxStatus=%08lX TxCount=%lu RxCount=%lu Length=%lu\r\n",
                 diagnostics, touch_value(L"Chip"), touch_value(L"Header"), touch_value(L"PollStatus"),
+                spi_value(L"Stage"), spi_value(L"Error"), touch_value(L"Load"), touch_value(L"Error"),
+                touch_value(L"RawRowOffset"), touch_value(L"CalApplied"), spi_value(L"FastRead"),
                 spi_value(L"Load"), spi_value(L"Revision") & 0xffff, spi_value(L"Error"),
                 spi_value(L"CoreHz"), spi_value(L"Depth"), spi_value(L"Interface"), spi_value(L"Irq"),
                 spi_value(L"DmaBlocked"), spi_value(L"InitialMode"), spi_value(L"GsiEvents"),
@@ -744,12 +805,16 @@ static BOOL collect(BOOL include_details)
                 spi_value(L"FastFrameUs"), touch_value(L"Polls"), touch_value(L"ActiveUs"),
                 touch_value(L"BadFrames"), touch_value(L"WeakFrames"), touch_value(L"Bridged"),
                 touch_value(L"ReportErrors"),
+                touch_value(L"MaxActiveUs"), touch_value(L"FastMatches"), touch_value(L"IdChanges"),
+                touch_value(L"LastChangeUs"), touch_value(L"LastChangeDistance2"),
+                touch_value(L"EmptyLifts"), touch_value(L"ForcedLifts"), touch_value(L"PenFrames"),
                 spi_value(L"DmaIf"), spi_value(L"Mode"), spi_value(L"Loop"), spi_value(L"GeniStatus"),
                 spi_value(L"DmaDebug"), spi_value(L"AfterReset"), spi_value(L"TxStatus"),
                 spi_value(L"RxStatus"), spi_value(L"TxCount"), spi_value(L"RxCount"), spi_value(L"Length"));
         else
             swprintf(report + used, _countof(report) - used, L"%ls\r\n", diagnostics);
         append_hardware_info();
+        append_radio_info(roots, started_roots, wlan);
     }
     return TRUE;
 }
@@ -789,7 +854,7 @@ static void finish_calibration(HWND window)
         used += length;
     }
     swprintf(report + used, _countof(report) - used,
-        L"THP14 CalCount=%lu Fit=%d Saved=%d Version=%d Q16=%d,%d,%d,%d,%d,%d\r\n",
+        L"THP15.1 CalCount=%lu Fit=%d Saved=%d Version=%d Q16=%d,%d,%d,%d,%d,%d\r\n",
         sample_count, valid, saved, mapping.version, mapping.horizontal[0], mapping.horizontal[1],
         mapping.horizontal[2], mapping.vertical[0], mapping.vertical[1], mapping.vertical[2]);
     save_snapshot();
@@ -890,7 +955,7 @@ static void start_calibration(HWND owner)
     type.lpszClassName = L"MuyuCalibration";
     if (!RegisterClassW(&type))
         return;
-    HWND window = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, type.lpszClassName, L"muyu THP14",
+    HWND window = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, type.lpszClassName, L"muyu THP15.1",
         WS_POPUP | WS_VISIBLE, 0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN),
         owner, NULL, type.hInstance, NULL);
     if (window)
@@ -905,14 +970,20 @@ static LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM param, LPA
         return 0;
     }
     if (message == WM_TIMER && param == 2) {
-        static DWORD saved_count;
+        static DWORD saved_count, saved_events;
         static ULONGLONG next_save;
         layout(window);
-        if (collect(TRUE) && fifo_test() && saved_count < 4 && GetTickCount64() >= next_save &&
-            touch_value(L"CalApplied") == 1 && (calibration_result || touch_value(L"ActiveUs"))) {
-            next_save = GetTickCount64() + 15000;
-            if (save_snapshot())
-                ++saved_count;
+        if (collect(TRUE) && fifo_test() && saved_count < 16 && GetTickCount64() >= next_save &&
+            touch_value(L"CalApplied") == 1) {
+            DWORD events = touch_value(L"IdChanges") + touch_value(L"ForcedLifts") +
+                touch_value(L"ReportErrors") + (touch_value(L"FastMatches") != 0);
+            if (events != saved_events || (saved_count < 4 && (calibration_result || touch_value(L"ActiveUs")))) {
+                next_save = GetTickCount64() + 15000;
+                if (save_snapshot()) {
+                    ++saved_count;
+                    saved_events = events;
+                }
+            }
         }
         refresh_panes();
         InvalidateRect(window, NULL, FALSE);

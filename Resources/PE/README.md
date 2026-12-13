@@ -1,6 +1,6 @@
 # muyu ARM64 diagnostic WinPE
 
-THP14 starts from the Microsoft ARM64 ADK WinPE 26100 image for a FAT32
+THP15.1 starts from the Microsoft ARM64 ADK WinPE 26100 image for a FAT32
 USB drive. It works independently of the tablet's Android partitions.
 Use an empty local output directory for each build. Keep stock firmware,
 personal calibration, signing keys and Windows images outside Git.
@@ -13,7 +13,7 @@ scripts verify the original byte digests.
 
 | Local path | GitHub repository | Tested commit |
 | --- | --- | --- |
-| `drivers/muyu-touch` | `lyimoexiao/nt36532e_win` | `35e4a5e159cd5aca8ab1f562672ca8b615150cf4` |
+| `drivers/muyu-touch` | `lyimoexiao/nt36532e_win` | `e884bc94488513ae2a77297e184fc2670bb82f7d` |
 | `pe-work/uke-ref` | `MuxYang/uke-woa-repository` | `7051f4a6b0376fd01fc9b2f9d90ec65c7d826060` |
 | `pe-work/uke-latest` | `MuxYang/uke-woa-repository` | `f9953984fd1254c415e3fbd524ccf7cf45a3f283` |
 | `pe-work/uke-efi` | `MuxYang/Mu-Silicium-uke` | `739df8f9674268f9f167a7c53f81a0ddc8aef153` |
@@ -45,6 +45,10 @@ and pass `--without-graphics` to `check_muyu_resources.py`.
 
 ```powershell
 .\tools\build_muyu_devices.ps1 -Zig zig -OutDir $kit -CheckHost
+zig cc -O2 -UNDEBUG -Idrivers/muyu-touch/Include tools/check_muyu_touch.c -o pe-work/check-touch.exe
+if ($LASTEXITCODE) { throw 'Touch check failed to build' }
+.\pe-work\check-touch.exe
+if ($LASTEXITCODE) { throw 'Touch tracking check failed' }
 python tools/check_muyu_spi.py --reference pe-work/uke-ref
 if ($LASTEXITCODE) { throw 'SPI clock check failed' }
 python tools/check_muyu_resources.py --packages $kit
@@ -73,7 +77,7 @@ on the default entry in the offline BCD. These settings select the
 The bar clears when the boot manager finishes loading the image. The
 firmware BootMenu and the default Windows loader remain unchanged.
 
-THP14 uses `--vhf` to supply the Microsoft `MsHidKmdf.inf` include
+THP15.1 uses `--vhf` to supply the Microsoft `MsHidKmdf.inf` include
 and the missing `vhfdevice.NT` service binding in a copy of the PE hive.
 The importer checks the ARM64 26100.1 files and keeps the PE driver
 binaries. Verify both `VHF\HID_DEVICE_SYSTEM_VHF` children in the
@@ -111,8 +115,22 @@ rechecks deferred votes on later D0 cycles. `muyui2c` and `muyuspb`
 1.0.0.2 query the wrapper through ACPI. These packages and the UART
 drivers must remain readers of shared clock state. The SPI clock update
 assumes a single writer. An additional clock writer would need arbitration.
-`nt36xxx` 22.39.14.0 rotates matrix rows before contact detection,
+`nt36xxx` 22.39.15.0 rotates matrix rows before contact detection,
 reserves contact IDs pending a lift and excludes pen packets from touch.
+Long single-finger movements use elapsed sample time and motion direction.
+Test a fast swipe, a quick lift and a separate tap, then a two-finger drag.
+The driver keeps the GPIO SPI transfer timing from THP14.
+
+The monitor shows `Active` and `Max` in milliseconds. `Long` counts
+single-finger matches of at least 800 pixels. `Swap` counts single-finger
+ID replacements, including separate taps with no observed lift. `Forced`
+counts releases after three invalid or pen frames. `HIDerr` counts report
+failures. Compare changes during one gesture against the prior reading.
+`muyu-pe.log` records the last replacement interval in microseconds and
+squared distance in pixels, plus empty-frame lifts and pen frames.
+After four activity snapshots the monitor can save up to twelve more
+on the first long match, a replacement, a forced lift or a report error.
+Automatic snapshots are spaced at least 15 seconds apart.
 
 | Command in ARM64 PE | Action and evidence |
 | --- | --- |
@@ -140,6 +158,19 @@ and direct retimer access are disabled in the kernel build. The GPU
 builder keeps the modified KMD sources, AGPL license and upstream notice
 in its local `source` directory. Keep those with the local test build.
 This repository omits the binary kit, UMDs and proprietary firmware.
+On THP14 the Adreno 735 completed four D3D11 color readbacks, but the
+desktop snapshot changed from 3200×2136 to 2560×1600. THP15.1 limits the
+internal source to the native panel dimensions. After readback the test
+checks the desktop mode on the Adreno output three times, 250 ms apart.
+Exit code 4 means D3D11 passed and the native mode remained unconfirmed.
+Check the panel visually and inspect `muyu-gpu.log` and `muyu-adreno735.log`.
+
+`PCI roots` counts started and present ACPI PCI roots. `MCFGBytes` and
+`IORTBytes` report the table lengths returned by Windows. `WLAN_ID` shows
+the first matching `17CB:1107` device ID without its instance suffix.
+Service flags indicate registry configuration only. The current PE lacks
+WiFiCx and WlanSvc. See `Resources/Drivers/muyu-radio/PCIE.md` for RC0
+power, mapping and driver requirements.
 
 The I²C diagnostics default to `EnabledBuses=0` and `ArmOnce=0`.
 Keep them disabled until bus ownership, power and pins are confirmed.
@@ -150,7 +181,7 @@ validation. See the individual directories under `Resources/Drivers`.
 ## Historical troubleshooting
 
 The following notes describe earlier experiments. Old BCD entries,
-QC SPI packages and PECMD test flags are not part of THP14.
+QC SPI packages and PECMD test flags are not part of THP15.1.
 
 ### Boot driver matching
 

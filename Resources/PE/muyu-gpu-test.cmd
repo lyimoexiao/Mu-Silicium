@@ -50,4 +50,5 @@ reg query "%CCS%\Services\Adreno735\Parameters" >>"%LOG%" 2>&1
 "%BIN%\muyu-devices.exe" --report >>"%LOG%" 2>&1
 for %%F in (adreno735 adreno735_prev adreno735_crash) do if exist "%SystemRoot%\Temp\%%F.log" copy /y "%SystemRoot%\Temp\%%F.log" "%DEST%\muyu-%%F.log" >nul
 echo GPU test returned !RESULT!
+if "!RESULT!"=="4" echo D3D11 passed but the native panel mode could not be confirmed.
 exit /b !RESULT!

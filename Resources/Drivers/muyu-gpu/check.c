@@ -8,6 +8,43 @@
 
 typedef HRESULT (WINAPI *CreateFactory)(REFIID, void **);
 
+#ifndef MUYU_HOST_CONTROL
+static BOOL check_panel(IDXGIAdapter1 *adapter)
+{
+    HRESULT status = DXGI_ERROR_NOT_FOUND;
+    unsigned stable = 0;
+    for (unsigned attempt = 0; attempt < 21; ++attempt) {
+        IDXGIOutput *output = NULL;
+        DXGI_OUTPUT_DESC descriptor = {0};
+        DEVMODEW mode = {0};
+        mode.dmSize = sizeof(mode);
+        status = IDXGIAdapter1_EnumOutputs(adapter, 0, &output);
+        if (SUCCEEDED(status)) {
+            status = IDXGIOutput_GetDesc(output, &descriptor);
+            IDXGIOutput_Release(output);
+        }
+        if (SUCCEEDED(status) && descriptor.AttachedToDesktop &&
+            EnumDisplaySettingsW(descriptor.DeviceName, ENUM_CURRENT_SETTINGS, &mode)) {
+            BOOL rotated = mode.dmDisplayOrientation == DMDO_90 || mode.dmDisplayOrientation == DMDO_270;
+            BOOL native = mode.dmPelsWidth == (rotated ? 2136u : 3200u) &&
+                          mode.dmPelsHeight == (rotated ? 3200u : 2136u);
+            wprintf(L"Panel %ls %lux%lu %luHz orientation=%lu elapsed=%ums\n", descriptor.DeviceName,
+                    mode.dmPelsWidth, mode.dmPelsHeight, mode.dmDisplayFrequency, mode.dmDisplayOrientation,
+                    attempt * 250);
+            stable = native ? stable + 1 : 0;
+            if (stable == 3)
+                return TRUE;
+        } else {
+            stable = 0;
+        }
+        if (attempt < 20)
+            Sleep(250);
+    }
+    wprintf(L"Native panel mode unconfirmed, output HRESULT=%08lx\n", (DWORD)status);
+    return FALSE;
+}
+#endif
+
 static HRESULT check_surface(ID3D11Device *device, ID3D11DeviceContext *context)
 {
     ID3D11Texture2D *target = NULL;
@@ -77,6 +114,7 @@ int main(void)
     ID3D11Device *device = NULL;
     ID3D11DeviceContext *context = NULL;
     D3D_FEATURE_LEVEL level = 0;
+    BOOL panel = TRUE;
     const D3D_FEATURE_LEVEL requested[] = {D3D_FEATURE_LEVEL_11_0};
     HRESULT status = create_factory(&IID_IDXGIFactory1, (void **)&factory);
     if (FAILED(status)) goto finish;
@@ -104,11 +142,18 @@ int main(void)
     if (FAILED(status)) goto finish;
     wprintf(L"Feature level %04x\n", level);
     status = check_surface(device, context);
+#ifndef MUYU_HOST_CONTROL
+    if (SUCCEEDED(status)) {
+        panel = check_panel(adapter);
+        wprintf(L"Native panel %ls\n", panel ? L"PASS" : L"UNCONFIRMED");
+        status = ID3D11Device_GetDeviceRemovedReason(device);
+    }
+#endif
 finish:
     if (context) ID3D11DeviceContext_Release(context);
     if (device) ID3D11Device_Release(device);
     if (adapter) IDXGIAdapter1_Release(adapter);
     if (factory) IDXGIFactory1_Release(factory);
     wprintf(L"D3D11 %ls HRESULT=%08lx\n", SUCCEEDED(status) ? L"PASS" : L"FAIL", (DWORD)status);
-    return FAILED(status) ? 1 : 0;
+    return FAILED(status) ? 1 : panel ? 0 : 4;
 }

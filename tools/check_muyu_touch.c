@@ -1,0 +1,93 @@
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+#include "nt36xxx/muyu_thp.h"
+
+static MUYU_MATRIX matrix;
+static unsigned char raw[MUYU_FRAME_BYTES];
+
+static void sample(int column, int row, unsigned level)
+{
+    assert(column >= 0 && column < MUYU_COLUMNS && row >= 0 && row < MUYU_ROWS);
+    int sensor = (row + MUYU_ROWS / 2) % MUYU_ROWS;
+    int offset = 320 + 2 * (sensor * MUYU_COLUMNS + column);
+    raw[offset] = (unsigned char)level;
+    raw[offset + 1] = (unsigned char)(level >> 8);
+}
+
+static void poll_point(int column, int row, unsigned level, unsigned elapsed, unsigned dropped)
+{
+    if (column >= 0)
+        sample(column, row, level);
+    matrix.elapsedUs = elapsed;
+    MuyuDecodeValid(&matrix, raw, dropped);
+    if (column >= 0)
+        sample(column, row, 10000);
+}
+
+static void check_point(int column, int row)
+{
+    assert(matrix.slots[0].active && !matrix.slots[0].missed && !matrix.replacements);
+    assert(matrix.slots[0].horizontal == (2 * column + 1) * MUYU_WIDTH / (2 * MUYU_COLUMNS));
+    assert(matrix.slots[0].vertical == MUYU_HEIGHT - (2 * row + 1) * MUYU_HEIGHT / (2 * MUYU_ROWS));
+    for (unsigned slot = 1; slot < MUYU_CONTACTS; ++slot)
+        assert(!matrix.slots[slot].active);
+}
+
+static void check_swipe(int left, int down)
+{
+    const int path[][2] = {{3, 3}, {18, 3}, {35, 8}, {55, 16}};
+    memset(&matrix, 0, sizeof(matrix));
+    for (unsigned index = 0; index < sizeof(path) / sizeof(path[0]); ++index) {
+        int column = left ? 59 - path[index][0] : path[index][0];
+        int row = down ? 39 - path[index][1] : path[index][1];
+        poll_point(column, row, 11000, 46507, 0);
+        check_point(column, row);
+    }
+    assert(matrix.fastMatches == 3);
+    poll_point(-1, 0, 0, 46507, 0);
+    assert(matrix.slots[0].active && matrix.slots[0].missed);
+    poll_point(-1, 0, 0, 93014, 0);
+    assert(!matrix.slots[0].active && matrix.emptyLifts == 1);
+}
+
+int main(void)
+{
+    for (int row = 0; row < MUYU_ROWS; ++row)
+        for (int column = 0; column < MUYU_COLUMNS; ++column)
+            sample(column, row, 10000);
+    for (int left = 0; left < 2; ++left)
+        for (int down = 0; down < 2; ++down)
+            check_swipe(left, down);
+
+    for (unsigned dropped = 0; dropped <= 1; ++dropped) {
+        memset(&matrix, 0, sizeof(matrix));
+        poll_point(24, 4, 11000, 0, 0);
+        poll_point(24, 9, 11000, 46507, 0);
+        if (!dropped)
+            poll_point(-1, 0, 0, 46507, 0);
+        poll_point(24, 30, 11000, 93014, dropped);
+        check_point(24, 30);
+        assert(matrix.bridged == 1 - dropped);
+    }
+
+    memset(&matrix, 0, sizeof(matrix));
+    poll_point(5, 10, 10200, 0, 0);
+    assert(!matrix.slots[0].active);
+    poll_point(5, 10, 11000, 46507, 0);
+    poll_point(14, 10, 11000, 46507, 0);
+    poll_point(23, 10, 10200, 46507, 0);
+    check_point(23, 10);
+    assert(matrix.continued == 1);
+    poll_point(41, 10, 11000, 46507, 0);
+    check_point(41, 10);
+    poll_point(22, 10, 11000, 46507, 0);
+    assert(!matrix.slots[0].active && matrix.slots[1].active && matrix.replacements == 1);
+    assert(matrix.lastChangeUs == 46507 && matrix.lastChangeDistance2 >= 1000 * 1000);
+    poll_point(23, 10, 11000, 350000, 0);
+    assert(matrix.slots[0].active && !matrix.slots[1].active && matrix.replacements == 2);
+    poll_point(56, 10, 11000, 46507, 0);
+    assert(!matrix.slots[0].active && matrix.slots[1].active && matrix.replacements == 3);
+    puts("PASS fast starts, acceleration, weak frames, seam, empty and lost frames, lifts and new taps");
+    return 0;
+}
